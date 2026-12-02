@@ -1,0 +1,16 @@
+[package]
+name = "pronto-vault"
+description = "Read and write a Pronto vault: Markdown files with frontmatter."
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

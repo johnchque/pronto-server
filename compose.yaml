@@ -1,0 +1,16 @@
+services:
+  pronto:
+    build: .
+    image: pronto:dev
+    ports:
+      - "8080:8080"
+    volumes:
+      - pronto-data:/data
+      # To see/edit the vault directly on the host instead, use a folder
+      # and run as your own user (find it with `id -u` / `id -g`):
+      # - ./data:/data
+    # user: "1000:1000"
+    restart: unless-stopped
+
+volumes:
+  pronto-data:
