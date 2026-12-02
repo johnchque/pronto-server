@@ -158,7 +158,7 @@ function h(tag, attrs = {}, ...children) {
     else if (k === "class") el.className = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of children.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  for (const c of children.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
   return el;
 }
 const $ = (sel) => document.querySelector(sel);
@@ -281,7 +281,7 @@ function renderNav() {
     }, h("span", { class: "dot", style: p.color ? `background:${p.color}` : null }), p.title),
     ...children(p.id).map((c) => projectBtn(c, depth + 1)),
   ];
-  $("#nav").replaceChildren(
+  const items = [
     h("div", { class: "brand" }, "Pronto"),
     navBtn("Inbox", "📥", { type: "inbox" }, v.type === "inbox"),
     navBtn("Today", "📅", { type: "today" }, v.type === "today"),
@@ -289,7 +289,9 @@ function renderNav() {
     h("h2", {}, "Projects", h("button", { class: "link", title: "New project", onclick: newProject }, "+ New")),
     topLevel.length ? topLevel.map((p) => projectBtn(p, 0)) : h("div", { class: "empty" }, "No projects yet"),
     h("div", { class: "me" }, `@${state.me.user.username}`, h("button", { class: "link", onclick: logout }, "Log out")),
-  );
+  ];
+  // replaceChildren takes nodes, not arrays: flatten the nested project tree.
+  $("#nav").replaceChildren(...items.flat(Infinity));
 }
 
 async function newProject() {
@@ -484,7 +486,7 @@ const screens = {
 
 async function renderMain() {
   const content = await screens[state.view.type](state.view);
-  $("#main").replaceChildren(...content.flat().filter(Boolean));
+  $("#main").replaceChildren(...content.flat(Infinity).filter(Boolean));
 }
 
 async function newItem(kind, projectId) {
@@ -589,7 +591,7 @@ async function openDetail(ref, { quiet = false } = {}) {
     else { closeDetail(); await refresh(); }
   });
 
-  panel.replaceChildren(
+  const parts = [
     h("div", { style: "display:flex;justify-content:space-between;align-items:center" },
       h("strong", {}, kind[0].toUpperCase() + kind.slice(1)),
       h("button", { class: "link", onclick: closeDetail }, "Close")),
@@ -602,7 +604,8 @@ async function openDetail(ref, { quiet = false } = {}) {
       h("button", { class: "primary", onclick: save }, "Save")),
     Object.keys(item.extra ?? {}).length
       ? h("div", { class: "muted", style: "font-size:12px" }, `Custom properties: ${JSON.stringify(item.extra)}`) : null,
-  );
+  ];
+  panel.replaceChildren(...parts.flat(Infinity).filter(Boolean));
 }
 
 // ---------- boot ----------
