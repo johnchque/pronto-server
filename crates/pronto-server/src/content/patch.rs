@@ -48,6 +48,8 @@ pub struct ItemPatch {
     #[serde(default, deserialize_with = "nullable")]
     pub color: Nullable<String>,
     pub tags: Option<Vec<String>>,
+    /// Projects: section names, in display order.
+    pub sections: Option<Vec<String>>,
     /// Your own properties. Merged key by key; `null` removes a key.
     pub extra: Option<Map<String, Value>>,
 }
@@ -161,6 +163,17 @@ pub fn apply(doc: &mut Document, p: &ItemPatch) -> Result<(), ContentError> {
             }
         }
         doc.tags = clean;
+    }
+    if let Some(sections) = &p.sections {
+        check_kind(kind, "sections", &[Project])?;
+        let mut clean: Vec<String> = Vec::new();
+        for s in sections {
+            let s = s.trim();
+            if !s.is_empty() && !clean.iter().any(|c| c == s) {
+                clean.push(s.to_owned());
+            }
+        }
+        doc.sections = clean;
     }
     if let Some(extra) = &p.extra {
         for (key, value) in extra {

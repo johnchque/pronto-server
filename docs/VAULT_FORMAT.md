@@ -97,6 +97,7 @@ Bring the insurance card.
 | `timezone`  | event           | IANA zone, e.g. `Europe/Berlin`. Missing → floating local time. |
 | `location`  | event           | free text                                                 |
 | `color`     | project         | `#RRGGBB`                                                 |
+| `sections`  | project         | list of section names, in display order                   |
 | `tags`      | all             | list of strings (Obsidian `tags`)                         |
 | `created`   | all             | datetime                                                  |
 

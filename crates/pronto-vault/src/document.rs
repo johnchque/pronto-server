@@ -88,7 +88,7 @@ pub const PROJECT_FILE: &str = "_project.md";
 /// Every property name Pronto interprets. Anything else is user data.
 pub const KNOWN_PROPERTIES: &[&str] = &[
     "id", "type", "title", "status", "priority", "due", "scheduled", "start", "end", "timezone", "repeat",
-    "location", "section", "parent", "completed", "color", "tags", "created",
+    "location", "section", "sections", "parent", "completed", "color", "tags", "created",
 ];
 
 /// Set the `id` property in a file's text, touching nothing else: replaces an
@@ -149,6 +149,8 @@ pub struct Document {
     pub completed: Option<When>,
     pub color: Option<String>,
     pub tags: Vec<String>,
+    /// Projects: the order of their sections.
+    pub sections: Vec<String>,
     pub created: Option<When>,
     /// Properties Pronto doesn't know (or couldn't parse), kept verbatim.
     pub extra: Mapping,
@@ -234,7 +236,8 @@ impl Document {
             parent: p.parsed("parent", |s| s.parse::<Uuid>().ok()),
             completed: p.when("completed"),
             color: p.string("color"),
-            tags: p.tags("tags"),
+            tags: p.list("tags", true),
+            sections: p.list("sections", false),
             created: p.when("created"),
             extra: Mapping::new(),
             body: body.to_owned(),
@@ -271,11 +274,11 @@ impl Document {
         put("parent", self.parent.map(|v| s(&v)));
         put("completed", self.completed.map(|v| s(&v)));
         put("color", self.color.as_ref().map(|v| s(v)));
-        put(
-            "tags",
-            (!self.tags.is_empty())
-                .then(|| Value::Sequence(self.tags.iter().map(|t| Value::from(t.as_str())).collect())),
-        );
+        let list = |items: &[String]| {
+            (!items.is_empty()).then(|| Value::Sequence(items.iter().map(|t| Value::from(t.as_str())).collect()))
+        };
+        put("sections", list(&self.sections));
+        put("tags", list(&self.tags));
         put("created", self.created.map(|v| s(&v)));
         for (k, v) in &self.extra {
             map.entry(k.clone()).or_insert_with(|| v.clone());
@@ -343,8 +346,9 @@ impl PropertyReader<'_> {
         self.parsed(key, |s| s.parse().ok())
     }
 
-    /// Obsidian accepts a list, or a single comma-separated string.
-    fn tags(&mut self, key: &str) -> Vec<String> {
+    /// A list of strings. Like Obsidian's `tags`, a single comma-separated
+    /// string is accepted too. With `strip_hash`, a leading `#` is dropped.
+    fn list(&mut self, key: &str, strip_hash: bool) -> Vec<String> {
         let Some(value) = self.map.get(key) else { return Vec::new() };
         let raw: Option<Vec<String>> = match value {
             Value::Null => Some(Vec::new()),
@@ -355,12 +359,15 @@ impl PropertyReader<'_> {
             Some(tags) => {
                 self.map.remove(key);
                 tags.into_iter()
-                    .map(|t| t.trim().trim_start_matches('#').to_owned())
+                    .map(|t| {
+                        let t = t.trim();
+                        if strip_hash { t.trim_start_matches('#').to_owned() } else { t.to_owned() }
+                    })
                     .filter(|t| !t.is_empty())
                     .collect()
             }
             None => {
-                self.warn(key, "expected a list of tags".into());
+                self.warn(key, "expected a list".into());
                 Vec::new()
             }
         }
@@ -448,6 +455,14 @@ Bring the insurance card.
         assert!(out.contains("rating: 5\n"), "{out}");
         // And it parses back to the same thing.
         assert_eq!(Document::parse(&out).unwrap().document, d);
+    }
+
+    #[test]
+    fn project_sections_keep_their_order() {
+        let text = "---\ntype: project\ntitle: Move\nsections:\n- Packing\n- '#1 priority'\n- Admin\n---\n";
+        let d = Document::parse(text).unwrap().document;
+        assert_eq!(d.sections, vec!["Packing", "#1 priority", "Admin"]);
+        assert_eq!(d.to_markdown(), text);
     }
 
     #[test]

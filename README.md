@@ -48,11 +48,16 @@ Errors look like `{"error": {"code": "…", "message": "…"}}`.
 | `DELETE /devices/{id}`      | user  | Log a device out                                    |
 | `GET /admin/users`          | admin | List users                                          |
 | `POST /admin/users`         | admin | `{username, password, display_name?}` create a user |
-| `GET /items`                | user  | List items; filters: `space_id`, `project_id` (or `none`), `kind`, `status` |
+| `GET /items`                | user  | List items; filters: `space_id`, `project_id` (or `none`), `kind`, `status`, `priority`, `tag`, `parent_id` |
 | `POST /items`               | user  | Create: `{kind, title, space_id?, project_id?, …}`  |
 | `GET /items/{id}`           | user  | One item, with its Markdown `body`                  |
 | `PATCH /items/{id}`         | user  | Change fields; absent = keep, `null` = clear        |
-| `DELETE /items/{id}`        | user  | Move to the space's `.trash/`                       |
+| `DELETE /items/{id}`        | user  | Move to the space's `.trash/` (a task's subtasks too) |
+| `GET /views/inbox`          | user  | Open tasks without a project                        |
+| `GET /views/today`          | user  | Today's tasks and events, plus overdue tasks; `tz`, `date` |
+| `GET /views/upcoming`       | user  | Day by day; `tz`, `start`, `days` (default 7)       |
+| `GET /views/projects/{id}`  | user  | A project's page: sections, docs, sub-projects; `include_completed` |
+| `GET /search?q=`            | user  | Full-text search; filters `kind`, `status`, `project_id`, `space_id`, `limit` |
 
 A session is `{token, device, user}`. The token is shown only once.
 
@@ -62,6 +67,11 @@ API), plus `id`, `kind`, `title`, `space_id`, `project_id`, `path`, `extra`
 (your own properties) and `updated_at`. Dates are `2026-12-05`,
 `2026-12-05T09:00` (local) or `2026-12-05T09:00:00Z`. Setting a task's
 `status` to `done` stamps `completed`.
+
+**Views** take `tz` (e.g. `Europe/Berlin`, default UTC) so "today" is your
+today. A task shows up on its `scheduled` date, else its `due` date; if that's
+in the past it's overdue. **Search** matches every word, treats the last as a
+prefix and ignores accents; `snippet` marks hits with `<mark>…</mark>`.
 
 ```sh
 curl -X POST localhost:8080/api/v1/auth/signup -H 'content-type: application/json' \

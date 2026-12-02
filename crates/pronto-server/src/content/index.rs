@@ -11,7 +11,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use uuid::Uuid;
 
-use pronto_vault::{Kind, Status};
+use pronto_vault::{Kind, Priority, Status};
 
 use super::Item;
 
@@ -25,12 +25,31 @@ CREATE TABLE items (
     parent_id  TEXT,
     status     TEXT,
     title      TEXT NOT NULL,
+    tags       TEXT NOT NULL,      -- space-separated, for search
     data       TEXT NOT NULL,      -- the Item as JSON
     body       TEXT NOT NULL
 );
 CREATE INDEX items_space   ON items(space, kind);
 CREATE INDEX items_project ON items(project_id);
 CREATE INDEX items_parent  ON items(parent_id);
+
+-- Full-text search over title, body and tags. Accents are ignored
+-- (`cafe` finds `Café`). Kept in sync with `items` by the triggers below.
+CREATE VIRTUAL TABLE items_fts USING fts5(
+    title, body, tags,
+    content = 'items', content_rowid = 'rowid',
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts (rowid, title, body, tags) VALUES (new.rowid, new.title, new.body, new.tags);
+END;
+CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts (items_fts, rowid, title, body, tags) VALUES ('delete', old.rowid, old.title, old.body, old.tags);
+END;
+CREATE TRIGGER items_au AFTER UPDATE ON items BEGIN
+    INSERT INTO items_fts (items_fts, rowid, title, body, tags) VALUES ('delete', old.rowid, old.title, old.body, old.tags);
+    INSERT INTO items_fts (rowid, title, body, tags) VALUES (new.rowid, new.title, new.body, new.tags);
+END;
 ";
 
 pub struct Index {
@@ -45,6 +64,17 @@ pub struct Filter {
     pub project: Option<Option<Uuid>>,
     pub kind: Option<Kind>,
     pub status: Option<Status>,
+    pub priority: Option<Priority>,
+    /// Case-insensitive, like Obsidian tags.
+    pub tag: Option<String>,
+    pub parent: Option<Uuid>,
+}
+
+/// A search hit: the item and an excerpt of its body around the match,
+/// with matches wrapped in `<mark>…</mark>`.
+pub struct Hit {
+    pub item: Item,
+    pub snippet: String,
 }
 
 impl Index {
@@ -94,7 +124,7 @@ impl Index {
     }
 
     pub async fn get(&self, id: Uuid) -> sqlx::Result<Option<Item>> {
-        let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM items WHERE id = ?"))
+        let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM items i WHERE id = ?"))
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await?;
@@ -112,30 +142,41 @@ impl Index {
         if filter.spaces.is_empty() {
             return Ok(Vec::new());
         }
-        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {COLUMNS} FROM items WHERE space IN ("));
-        let mut spaces = q.separated(", ");
-        for space in &filter.spaces {
-            spaces.push_bind(space);
-        }
-        q.push(")");
-        match filter.project {
-            Some(Some(id)) => {
-                q.push(" AND project_id = ").push_bind(id.to_string());
-            }
-            Some(None) => {
-                q.push(" AND project_id IS NULL");
-            }
-            None => {}
-        }
-        if let Some(kind) = filter.kind {
-            q.push(" AND kind = ").push_bind(kind.as_str());
-        }
-        if let Some(status) = filter.status {
-            q.push(" AND status = ").push_bind(status.as_str());
-        }
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {COLUMNS} FROM items i WHERE "));
+        push_filter(&mut q, filter);
         q.push(" ORDER BY path");
         let rows: Vec<Row> = q.build_query_as().fetch_all(&self.pool).await?;
         rows.into_iter().map(Row::into_item).collect()
+    }
+
+    /// Full-text search, best matches first. `query` is FTS5 syntax; build it
+    /// with [`fts_query`].
+    pub async fn search(&self, query: &str, filter: &Filter, limit: u32) -> sqlx::Result<Vec<Hit>> {
+        if filter.spaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!(
+            "SELECT {COLUMNS}, snippet(items_fts, 1, '<mark>', '</mark>', '…', 16) AS snippet
+             FROM items_fts JOIN items i ON i.rowid = items_fts.rowid
+             WHERE items_fts MATCH "
+        ));
+        q.push_bind(query).push(" AND ");
+        push_filter(&mut q, filter);
+        // Title matches count most, then tags, then body.
+        q.push(" ORDER BY bm25(items_fts, 10.0, 1.0, 5.0) LIMIT ").push_bind(limit);
+        let rows: Vec<HitRow> = q.build_query_as().fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|r| Ok(Hit { snippet: r.snippet, item: r.row.into_item()? }))
+            .collect()
+    }
+
+    /// Ids of the direct subtasks of `id`.
+    pub async fn children(&self, id: Uuid) -> sqlx::Result<Vec<Uuid>> {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM items WHERE parent_id = ?")
+            .bind(id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(ids.iter().filter_map(|s| s.parse().ok()).collect())
     }
 
     /// Ancestor chain of a task via `parent_id`, nearest first (bounded, so a
@@ -182,7 +223,61 @@ impl Index {
     }
 }
 
-const COLUMNS: &str = "space, path, project_id, data";
+const COLUMNS: &str = "i.space, i.path, i.project_id, i.data";
+
+/// `WHERE` conditions for `filter`, on table alias `i`.
+fn push_filter(q: &mut QueryBuilder<Sqlite>, filter: &Filter) {
+    q.push("i.space IN (");
+    let mut spaces = q.separated(", ");
+    for space in &filter.spaces {
+        spaces.push_bind(space.clone());
+    }
+    q.push(")");
+    match filter.project {
+        Some(Some(id)) => {
+            q.push(" AND i.project_id = ").push_bind(id.to_string());
+        }
+        Some(None) => {
+            q.push(" AND i.project_id IS NULL");
+        }
+        None => {}
+    }
+    if let Some(kind) = filter.kind {
+        q.push(" AND i.kind = ").push_bind(kind.as_str());
+    }
+    if let Some(status) = filter.status {
+        q.push(" AND i.status = ").push_bind(status.as_str());
+    }
+    if let Some(priority) = filter.priority {
+        q.push(" AND json_extract(i.data, '$.priority') = ").push_bind(priority.as_str());
+    }
+    if let Some(tag) = &filter.tag {
+        q.push(" AND EXISTS (SELECT 1 FROM json_each(i.data, '$.tags') WHERE lower(value) = lower(")
+            .push_bind(tag.clone())
+            .push("))");
+    }
+    if let Some(parent) = filter.parent {
+        q.push(" AND i.parent_id = ").push_bind(parent.to_string());
+    }
+}
+
+/// Turn what a person typed into a safe FTS5 query: every word must match,
+/// and the last one may be a prefix (search as you type). FTS5 operators in
+/// the input are treated as plain text. `None` if there's nothing to search.
+pub fn fts_query(input: &str) -> Option<String> {
+    let words: Vec<&str> = input.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(20).collect();
+    let (last, rest) = words.split_last()?;
+    let mut query: Vec<String> = rest.iter().map(|w| format!("\"{w}\"")).collect();
+    query.push(format!("\"{last}\"*"));
+    Some(query.join(" "))
+}
+
+#[derive(sqlx::FromRow)]
+struct HitRow {
+    #[sqlx(flatten)]
+    row: Row,
+    snippet: String,
+}
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -207,8 +302,8 @@ impl Row {
 async fn insert(tx: &mut sqlx::Transaction<'_, Sqlite>, item: &Item, body: &str) -> sqlx::Result<()> {
     let data = serde_json::to_string(item).map_err(|e| sqlx::Error::Encode(e.into()))?;
     sqlx::query(
-        "INSERT INTO items (id, space, path, kind, project_id, parent_id, status, title, data, body)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO items (id, space, path, kind, project_id, parent_id, status, title, tags, data, body)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(item.id.to_string())
     .bind(&item.space)
@@ -218,9 +313,23 @@ async fn insert(tx: &mut sqlx::Transaction<'_, Sqlite>, item: &Item, body: &str)
     .bind(item.parent_id.map(|id| id.to_string()))
     .bind(item.status.map(Status::as_str))
     .bind(&item.title)
+    .bind(item.tags.join(" "))
     .bind(data)
     .bind(body)
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fts_query;
+
+    #[test]
+    fn builds_safe_prefix_queries() {
+        assert_eq!(fts_query("book fli").unwrap(), r#""book" "fli"*"#);
+        assert_eq!(fts_query(r#"a" OR title:x*"#).unwrap(), r#""a" "OR" "title" "x"*"#);
+        assert_eq!(fts_query("Café").unwrap(), r#""Café"*"#);
+        assert_eq!(fts_query("  -- ** "), None);
+    }
 }

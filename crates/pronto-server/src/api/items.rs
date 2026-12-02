@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use pronto_vault::{Kind, Status};
+use pronto_vault::{Kind, Priority, Status};
 
 use super::{Json, Path, Query};
 use crate::AppState;
@@ -39,6 +39,10 @@ pub struct ListQuery {
     project_id: Option<String>,
     kind: Option<Kind>,
     status: Option<Status>,
+    priority: Option<Priority>,
+    tag: Option<String>,
+    /// Direct subtasks of this task.
+    parent_id: Option<Uuid>,
 }
 
 /// `GET /api/v1/items`
@@ -47,11 +51,7 @@ pub async fn list(
     auth: AuthUser,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<ItemView>>> {
-    let spaces = accounts::list_spaces(&state.db, &auth.user.id).await?;
-    let folders = match &q.space_id {
-        Some(id) => vec![spaces.iter().find(|s| &s.id == id).ok_or_else(ApiError::not_found)?.folder.clone()],
-        None => spaces.iter().map(|s| s.folder.clone()).collect(),
-    };
+    let (spaces, folders) = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let project = match q.project_id.as_deref() {
         None => None,
         Some("none") => Some(None),
@@ -59,9 +59,18 @@ pub async fn list(
             ApiError::bad_request("invalid_query", "`project_id` must be a project id or `none`.")
         })?)),
     };
-    let filter = Filter { spaces: folders, project, kind: q.kind, status: q.status };
+    let tag = q.tag.map(|t| t.trim().trim_start_matches('#').to_owned());
+    let filter = Filter {
+        spaces: folders,
+        project,
+        kind: q.kind,
+        status: q.status,
+        priority: q.priority,
+        tag,
+        parent: q.parent_id,
+    };
     let items = state.content.list(&filter).await?;
-    Ok(Json(items.into_iter().filter_map(|item| view(item, &spaces, None)).collect()))
+    Ok(Json(views(items, &spaces)))
 }
 
 /// `GET /api/v1/items/{id}`: includes the body.
@@ -150,9 +159,29 @@ async fn accessible(state: &AppState, auth: &AuthUser, id: Uuid) -> ApiResult<(I
     Ok((item, spaces))
 }
 
-fn view(item: Item, spaces: &[SpaceAccess], body: Option<String>) -> Option<ItemView> {
+/// The user's spaces, and the folders to look in: all of them, or just
+/// `space_id` (404 if it isn't theirs).
+pub(super) async fn scoped_spaces(
+    state: &AppState,
+    auth: &AuthUser,
+    space_id: Option<&str>,
+) -> ApiResult<(Vec<SpaceAccess>, Vec<String>)> {
+    let spaces = accounts::list_spaces(&state.db, &auth.user.id).await?;
+    let folders = match space_id {
+        Some(id) => vec![spaces.iter().find(|s| s.id == id).ok_or_else(ApiError::not_found)?.folder.clone()],
+        None => spaces.iter().map(|s| s.folder.clone()).collect(),
+    };
+    Ok((spaces, folders))
+}
+
+pub(super) fn view(item: Item, spaces: &[SpaceAccess], body: Option<String>) -> Option<ItemView> {
     let space_id = spaces.iter().find(|s| s.folder == item.space)?.id.clone();
     Some(ItemView { item, space_id, body })
+}
+
+/// List views (no bodies), dropping anything outside the user's spaces.
+pub(super) fn views(items: Vec<Item>, spaces: &[SpaceAccess]) -> Vec<ItemView> {
+    items.into_iter().filter_map(|item| view(item, spaces, None)).collect()
 }
 
 impl From<ContentError> for ApiError {

@@ -9,6 +9,7 @@
 
 pub mod index;
 pub mod patch;
+pub mod views;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -25,7 +26,7 @@ use pronto_vault::fs::{free_dir, free_name, free_path, move_to_trash, write_atom
 use pronto_vault::title::{file_stem, slug};
 use pronto_vault::{Document, Kind, PROJECT_FILE, Priority, ScanReport, Status, When, set_id};
 
-use index::{Filter, Index};
+use index::{Filter, Hit, Index};
 use patch::{ItemPatch, clean_title};
 
 /// Where items without a project are created, inside each space.
@@ -58,6 +59,8 @@ pub struct Item {
     pub repeat: Option<String>,
     pub section: Option<String>,
     pub color: Option<String>,
+    /// Projects: the order of their sections.
+    pub sections: Vec<String>,
     pub tags: Vec<String>,
     /// Properties Pronto doesn't interpret.
     pub extra: Map<String, Value>,
@@ -87,6 +90,7 @@ impl Item {
             repeat: doc.repeat.clone(),
             section: doc.section.clone(),
             color: doc.color.clone(),
+            sections: doc.sections.clone(),
             tags: doc.tags.clone(),
             extra: yaml_to_json(&doc.extra),
             created: doc.created,
@@ -162,6 +166,14 @@ impl Content {
 
     pub async fn list(&self, filter: &Filter) -> Result<Vec<Item>> {
         Ok(self.index.list(filter).await?)
+    }
+
+    /// Full-text search; see [`index::fts_query`] for how input is read.
+    pub async fn search(&self, input: &str, filter: &Filter, limit: u32) -> Result<Vec<Hit>> {
+        match index::fts_query(input) {
+            Some(query) => Ok(self.index.search(&query, filter, limit).await?),
+            None => Ok(Vec::new()),
+        }
     }
 
     pub async fn create(&self, space: &str, kind: Kind, patch: ItemPatch) -> Result<(Item, String)> {
@@ -290,7 +302,7 @@ impl Content {
     }
 
     /// Move the item's file (or a project's whole folder) to the space's
-    /// `.trash/`. Nothing is destroyed.
+    /// `.trash/`. Nothing is destroyed. A task's subtasks go with it.
     pub async fn delete(&self, id: Uuid) -> Result<()> {
         let _guard = self.write_lock.lock().await;
         let current = self.index.get(id).await?.ok_or(ContentError::NotFound)?;
@@ -302,10 +314,30 @@ impl Content {
                 move_to_trash(&dir, &trash)?;
             }
             self.index.delete_under(&self.rel(&dir)?).await?;
-        } else if path.exists() {
-            move_to_trash(&path, &trash)?;
+            self.index.delete(id).await?;
+            return Ok(());
         }
-        self.index.delete(id).await?;
+
+        // The task and all its descendants (bounded against hand-made cycles).
+        let mut doomed = vec![current];
+        let mut next = 0;
+        while next < doomed.len() && doomed.len() < 10_000 {
+            for child in self.index.children(doomed[next].id).await? {
+                if !doomed.iter().any(|d| d.id == child)
+                    && let Some(item) = self.index.get(child).await?
+                {
+                    doomed.push(item);
+                }
+            }
+            next += 1;
+        }
+        for item in doomed {
+            let path = self.abs(&item.path);
+            if path.exists() {
+                move_to_trash(&path, &trash)?;
+            }
+            self.index.delete(item.id).await?;
+        }
         Ok(())
     }
 

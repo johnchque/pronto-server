@@ -5,6 +5,7 @@ mod admin;
 mod auth;
 mod items;
 mod server;
+mod views;
 
 use std::sync::Arc;
 
@@ -29,6 +30,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/users", get(admin::list_users).post(admin::create_user))
         .route("/items", get(items::list).post(items::create))
         .route("/items/{id}", get(items::get).patch(items::update).delete(items::delete))
+        .route("/views/inbox", get(views::inbox))
+        .route("/views/today", get(views::today))
+        .route("/views/upcoming", get(views::upcoming))
+        .route("/views/projects/{id}", get(views::project))
+        .route("/search", get(views::search))
         .fallback(|| async { ApiError::not_found() });
 
     Router::new()
