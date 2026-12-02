@@ -29,6 +29,33 @@ cargo run -p pronto-server          # data goes to ./data
 |-------------------|----------------|-----------------------------------|
 | `PRONTO_DATA_DIR` | `./data`       | holds `vault/` and the databases  |
 | `PRONTO_BIND`     | `0.0.0.0:8080` | listen address                    |
+| `PRONTO_SIGNUP`   | `closed`       | `closed`: only the first user (admin) signs up; `open`: anyone |
+
+## API (v1)
+
+All under `/api/v1`. Authenticated endpoints take `Authorization: Bearer <token>`.
+Errors look like `{"error": {"code": "…", "message": "…"}}`.
+
+| Method & path               | Auth  | What it does                                        |
+|-----------------------------|-------|-----------------------------------------------------|
+| `GET /server`               | –     | Server info, signup mode, whether setup is needed  |
+| `POST /auth/signup`         | –     | `{username, password, display_name?, device_name?}` → session |
+| `POST /auth/login`          | –     | `{username, password, device_name?}` → session      |
+| `POST /auth/logout`         | user  | Revoke the current token                            |
+| `GET /me`                   | user  | Your account and the spaces you can access          |
+| `POST /me/password`         | user  | `{current_password, new_password}`; logs out other devices |
+| `GET /devices`              | user  | Your logged-in devices                              |
+| `DELETE /devices/{id}`      | user  | Log a device out                                    |
+| `GET /admin/users`          | admin | List users                                          |
+| `POST /admin/users`         | admin | `{username, password, display_name?}` create a user |
+
+A session is `{token, device, user}`. The token is shown only once.
+
+```sh
+curl -X POST localhost:8080/api/v1/auth/signup -H 'content-type: application/json' \
+  -d '{"username": "john", "password": "a-long-password", "device_name": "laptop"}'
+curl localhost:8080/api/v1/me -H "Authorization: Bearer pronto_…"
+```
 
 ## Develop
 

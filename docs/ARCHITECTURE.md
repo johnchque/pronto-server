@@ -94,8 +94,14 @@ The server ignores watcher events caused by its own writes (content hash).
 
 ## Auth
 
-- Users with Argon2id password hashes.
-- Each device gets its own revocable bearer token.
+- Users with Argon2id password hashes. Failed logins are rate-limited per
+  username; unknown users and wrong passwords are indistinguishable.
+- Each device gets its own revocable bearer token (`pronto_…`, 256 bits). Only
+  its SHA-256 hash is stored. Changing the password logs out other devices.
+- Signup is `closed` by default: only the first user can sign up and becomes
+  admin; the admin creates other accounts. `PRONTO_SIGNUP=open` allows anyone.
+- Signing up creates the personal space `vault/<username>/`, adopting the
+  folder if it already exists.
 - Invite links to add your partner to a server and a shared space.
 - OIDC can come later for people who already run an identity provider.
 
@@ -115,7 +121,7 @@ Each milestone ends with something usable and tested.
 | # | Milestone | Done when |
 |---|-----------|-----------|
 | M0 | ✅ Foundation: vault format, scanner, server skeleton, Docker | `docker compose up` serves `/api/v1/server` |
-| M1 | Accounts: `pronto.db` + migrations, signup/login, per-device tokens, personal space on signup | Log in from two devices, revoke one |
+| M1 | ✅ Accounts: `pronto.db` + migrations, signup/login, per-device tokens, personal space on signup | Log in from two devices, revoke one |
 | M2 | Content API: index (`index.db`) rebuilt from the vault, CRUD for projects/tasks/events/notes, writes go to Markdown | Create a task with curl, see the `.md` file appear |
 | M3 | Views + search: inbox, today, upcoming, per-project, FTS5 search, filters | "What's due this week?" is one request |
 | M4 | Developer experience: OpenAPI spec, CI (tests + image build), API integration tests | Kotlin/Swift clients generate from the spec |
