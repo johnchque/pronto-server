@@ -18,6 +18,7 @@ http-body-util = "0.1"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono"] }
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["trace", "timeout", "request-id", "compression-gzip", "set-header", "sensitive-headers"] }
 utoipa = { version = "5", features = ["uuid", "chrono", "preserve_order", "preserve_path_order", "non_strict_integers"] }
 utoipa-axum = "0.2"
 deunicode = "1"

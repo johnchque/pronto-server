@@ -22,6 +22,8 @@ pub struct ScannedFile {
     /// root. For a project file, this is its *parent* project (nesting).
     pub project_dir: Option<PathBuf>,
     pub title: String,
+    /// See [`crate::fs::etag`].
+    pub etag: String,
     pub document: Document,
     pub warnings: Vec<Warning>,
 }
@@ -51,7 +53,7 @@ impl ScannedFile {
 
 pub fn scan(root: &Path) -> io::Result<ScanReport> {
     let mut report = ScanReport::default();
-    let mut found: Vec<(PathBuf, String, Document, Vec<Warning>)> = Vec::new();
+    let mut found: Vec<Found> = Vec::new();
 
     for entry in sorted_entries(root)? {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -72,7 +74,7 @@ pub fn scan(root: &Path) -> io::Result<ScanReport> {
 
     // A folder is a project folder when it holds a `type: project` file.
     let mut project_dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
-    found.retain(|(path, _, doc, _)| {
+    found.retain(|Found { path, document: doc, .. }| {
         if doc.kind != Kind::Project {
             return true;
         }
@@ -90,7 +92,7 @@ pub fn scan(root: &Path) -> io::Result<ScanReport> {
     });
 
     let mut by_id: HashMap<Uuid, Vec<PathBuf>> = HashMap::new();
-    for (path, title, document, warnings) in found {
+    for Found { path, title, etag, document, warnings } in found {
         let start = if document.kind == Kind::Project { path.parent().and_then(Path::parent) } else { path.parent() };
         let project_dir = start
             .into_iter()
@@ -101,18 +103,22 @@ pub fn scan(root: &Path) -> io::Result<ScanReport> {
             by_id.entry(id).or_default().push(path.clone());
         }
         let space = first_component(&path);
-        report.files.push(ScannedFile { path, space, project_dir, title, document, warnings });
+        report.files.push(ScannedFile { path, space, project_dir, title, etag, document, warnings });
     }
     report.duplicate_ids = by_id.into_iter().filter(|(_, paths)| paths.len() > 1).collect();
     Ok(report)
 }
 
-fn walk(
-    root: &Path,
-    rel_dir: &Path,
-    found: &mut Vec<(PathBuf, String, Document, Vec<Warning>)>,
-    errors: &mut Vec<ScanError>,
-) -> io::Result<()> {
+/// A parsed file, before spaces and projects are resolved.
+struct Found {
+    path: PathBuf,
+    title: String,
+    etag: String,
+    document: Document,
+    warnings: Vec<Warning>,
+}
+
+fn walk(root: &Path, rel_dir: &Path, found: &mut Vec<Found>, errors: &mut Vec<ScanError>) -> io::Result<()> {
     for entry in sorted_entries(&root.join(rel_dir))? {
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = entry.file_type()?;
@@ -145,7 +151,8 @@ fn walk(
                     name[..name.len() - 3].to_owned()
                 };
                 let title = parsed.document.title(&fallback).to_owned();
-                found.push((rel, title, parsed.document, parsed.warnings));
+                let etag = crate::fs::etag(&name, text.as_bytes());
+                found.push(Found { path: rel, title, etag, document: parsed.document, warnings: parsed.warnings });
             }
             Err(e) => errors.push(ScanError { path: rel, message: e.to_string() }),
         }

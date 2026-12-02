@@ -26,7 +26,7 @@ be run by anyone, in one Docker container, on a small EU VPS or a Raspberry Pi.
     john-and-ana/        a shared space
   pronto.db              accounts: users, password hashes, device tokens,
                          spaces + memberships, invites. Back this up.
-  index.db               search index, views, sync log. Disposable: deleted
+  index.db               search index, list queries, sync log. Disposable: deleted
                          → rebuilt from vault/ on next start.
 ```
 
@@ -94,6 +94,33 @@ The server ignores watcher events caused by its own writes (content hash).
 - If `index.db` is rebuilt, the server's sync epoch changes and clients do one
   full resync.
 
+## API design
+
+Resource-oriented REST under `/api/v1`: `/projects`, `/tasks`, `/events`,
+`/notes` (plus `/search`), each with its own typed schema so generated
+clients get exact types. Lists take filters, sorting and cursor pagination;
+the server applies date rules (which day a task falls on in your time zone)
+so every client agrees, but it never shapes screens: Today, Upcoming or a
+project page are built by each app from plain lists. With offline sync (M5)
+the apps run the same queries on their local copy.
+
+In storage all four kinds are one `items` table (single-table inheritance,
+with `CHECK` constraints and partial indexes per kind), because they share
+most fields and are queried together (search, project contents, folder
+moves, the sync log). The API and the storage are shaped independently.
+
+## Schemas before 1.0
+
+Until version 1.0 is tagged, database schemas change without migrations:
+
+- `index.db` is rebuilt from the vault on every start, so its schema (in
+  code) can change freely.
+- `pronto.db` has a single setup file (`migrations/0001_accounts.sql`) that is
+  edited in place. If it changes, the server refuses to start with a message
+  to delete `pronto.db` and sign up again. The vault is never affected.
+
+From 1.0 on, every schema change ships as a new, numbered migration.
+
 ## Auth
 
 - Users with Argon2id password hashes. Failed logins are rate-limited per
@@ -125,8 +152,10 @@ Each milestone ends with something usable and tested.
 | M0 | ✅ Foundation: vault format, scanner, server skeleton, Docker | `docker compose up` serves `/api/v1/server` |
 | M1 | ✅ Accounts: `pronto.db` + migrations, signup/login, per-device tokens, personal space on signup | Log in from two devices, revoke one |
 | M2 | ✅ Content API: index (`index.db`) rebuilt from the vault, CRUD for projects/tasks/events/notes, writes go to Markdown | Create a task with curl, see the `.md` file appear |
-| M3 | ✅ Views + search: inbox, today, upcoming, per-project, FTS5 search, filters | "What's due this week?" is one request |
+| M3 | ✅ Views + search: inbox, today, upcoming, per-project, FTS5 search, filters (the view endpoints became list filters in M4.6) | "What's due this week?" is one request |
 | M4 | ✅ Developer experience: OpenAPI spec, CI (tests + image build), API integration tests | Kotlin/Swift clients generate from the spec |
+| M4.5 | ✅ Hardening: file I/O off the async threads, request ids + logs + timeouts + compression + security headers, ETag / If-Match | Two devices can't silently overwrite each other |
+| M4.6 | ✅ Resource API (`/projects`, `/tasks`, `/events`, `/notes`) with typed schemas, filters and pagination; typed index schema | Clients get exact types and build their own screens |
 
 ### Phase 2: multi-device
 

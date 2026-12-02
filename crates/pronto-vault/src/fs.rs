@@ -5,7 +5,20 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use crate::title::numbered;
+
+/// A short fingerprint of a file's name and content, used as the item's
+/// HTTP `ETag`. It changes when the file is edited (by anyone) or renamed,
+/// not when a parent folder moves.
+pub fn etag(file_name: &str, content: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(file_name.as_bytes());
+    hasher.update([0]);
+    hasher.update(content);
+    hasher.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// Write `contents` to `path` so that readers (and crashes) only ever see the
 /// old file or the complete new one: write a hidden temp file in the same
@@ -106,6 +119,15 @@ pub fn move_to_trash(path: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn etags_follow_name_and_content() {
+        let a = etag("Plan.md", b"hello");
+        assert_eq!(a.len(), 16);
+        assert_eq!(a, etag("Plan.md", b"hello"));
+        assert_ne!(a, etag("Plan.md", b"hello!"));
+        assert_ne!(a, etag("Plan 2.md", b"hello"));
+    }
 
     #[test]
     fn free_dirs_use_slug_numbering() {

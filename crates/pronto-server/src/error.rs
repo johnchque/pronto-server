@@ -103,6 +103,13 @@ impl From<anyhow::Error> for ApiError {
 
 impl From<JsonRejection> for ApiError {
     fn from(rejection: JsonRejection) -> Self {
-        Self::new(rejection.status(), "invalid_body", rejection.body_text())
+        // Malformed JSON and JSON of the wrong shape are both 400
+        // `invalid_body`; other problems (missing content type, too large)
+        // keep their specific status.
+        let status = match &rejection {
+            JsonRejection::JsonDataError(_) | JsonRejection::JsonSyntaxError(_) => StatusCode::BAD_REQUEST,
+            other => other.status(),
+        };
+        Self::new(status, "invalid_body", rejection.body_text())
     }
 }

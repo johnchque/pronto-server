@@ -48,39 +48,70 @@ Errors look like `{"error": {"code": "…", "message": "…"}}`.
 | `DELETE /devices/{id}`      | user  | Log a device out                                    |
 | `GET /admin/users`          | admin | List users                                          |
 | `POST /admin/users`         | admin | `{username, password, display_name?}` create a user |
-| `GET /items`                | user  | List items; filters: `space_id`, `project_id` (or `none`), `kind`, `status`, `priority`, `tag`, `parent_id` |
-| `POST /items`               | user  | Create: `{kind, title, space_id?, project_id?, …}`  |
-| `GET /items/{id}`           | user  | One item, with its Markdown `body`                  |
-| `PATCH /items/{id}`         | user  | Change fields; absent = keep, `null` = clear        |
-| `DELETE /items/{id}`        | user  | Move to the space's `.trash/` (a task's subtasks too) |
-| `GET /views/inbox`          | user  | Open tasks without a project                        |
-| `GET /views/today`          | user  | Today's tasks and events, plus overdue tasks; `tz`, `date` |
-| `GET /views/upcoming`       | user  | Day by day; `tz`, `start`, `days` (default 7)       |
-| `GET /views/projects/{id}`  | user  | A project's page: sections, docs, sub-projects; `include_completed` |
+| `GET /projects`, `/tasks`, `/events`, `/notes` | user | List, with filters, sorting and pagination (below) |
+| `POST /{collection}`        | user  | Create one: `{title, space_id?, project_id?, …}`   |
+| `GET /{collection}/{id}`    | user  | One, with its Markdown `body`                       |
+| `PATCH /{collection}/{id}`  | user  | Change fields; absent = keep, `null` = clear        |
+| `DELETE /{collection}/{id}` | user  | Move to the space's `.trash/` (a project with its contents, a task with its subtasks) |
 | `GET /search?q=`            | user  | Full-text search; filters `kind`, `status`, `project_id`, `space_id`, `limit` |
 
 A session is `{token, device, user}`. The token is shown only once.
 
-An **item** is a project, task, event or note. Fields follow
-[docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) (`parent` is `parent_id` in the
-API), plus `id`, `kind`, `title`, `space_id`, `project_id`, `path`, `extra`
-(your own properties) and `updated_at`. Dates are `2026-12-05`,
-`2026-12-05T09:00` (local) or `2026-12-05T09:00:00Z`. Setting a task's
-`status` to `done` stamps `completed`.
+Each resource has its own type: a **Task** has `status`, `priority`, `due`,
+`scheduled`, `completed`, `parent_id`; an **Event** has `start` (required),
+`end`, `timezone`, `location`; a **Project** has `color` and `sections`; a
+**Note** has neither. All have `id`, `title`, `space_id`, `project_id`,
+`path`, `tags`, `extra` (your own properties), `etag` and `updated_at`.
+Dates are `2026-12-05`, `2026-12-05T09:00` (local) or `2026-12-05T09:00:00Z`.
+Setting a task's `status` to `done` stamps `completed`. Unknown fields are
+rejected (`400 invalid_body`), so typos never pass silently.
 
-**Views** take `tz` (e.g. `Europe/Berlin`, default UTC) so "today" is your
-today. A task shows up on its `scheduled` date, else its `due` date; if that's
-in the past it's overdue. **Search** matches every word, treats the last as a
-prefix and ignores accents; `snippet` marks hits with `<mark>…</mark>`.
+**Lists** return `{items, next_cursor}`; pass `next_cursor` back as `cursor`
+(`limit` 1–500, default 100). Bodies are left out unless `include=body`.
+The server doesn't decide what screens look like; the apps build them from
+lists. For example:
+
+| Screen | Requests |
+|---|---|
+| Inbox | `GET /tasks?status=todo&project_id=none` |
+| Today (+ overdue) | `GET /tasks?status=todo&date_to=<today>&tz=…` and `GET /events?from=<today>&to=<today>&tz=…` |
+| This week | `GET /tasks?status=todo&date_from=<mon>&date_to=<sun>&tz=…` |
+| A project | `GET /projects/{id}` + `GET /tasks?project_id={id}` (and `/events`, `/notes`, `/projects`) |
+| A section | `GET /tasks?project_id={id}&section=Packing` (`section=none` for unsectioned) |
+
+A task's date is `scheduled`, else `due`; date bounds use the time zone in
+`tz` (default UTC) so "today" is your today. Task sorting: `sort=date`
+(default), `priority`, `created` or `title`. **Search** returns items of any
+kind, tagged with `kind`; it matches every word, treats the last as a prefix
+and ignores accents; `snippet` marks hits with `<mark>…</mark>`.
+
+**Edit conflicts:** every item has an `etag` (also sent as the `ETag`
+header). Send it back as `If-Match` on `PATCH`/`DELETE`; if the file changed
+in the meantime (another device, or an edit in Obsidian) you get
+`412 edit_conflict` instead of overwriting it. `GET` with `If-None-Match`
+answers `304` when nothing changed.
+
+Every response carries an `x-request-id` (yours is kept if you send one),
+which also appears on the server's log line for that request.
 
 ```sh
 curl -X POST localhost:8080/api/v1/auth/signup -H 'content-type: application/json' \
   -d '{"username": "john", "password": "a-long-password", "device_name": "laptop"}'
 curl localhost:8080/api/v1/me -H "Authorization: Bearer pronto_…"
-curl -X POST localhost:8080/api/v1/items -H "Authorization: Bearer pronto_…" \
+curl -X POST localhost:8080/api/v1/tasks -H "Authorization: Bearer pronto_…" \
   -H 'content-type: application/json' \
-  -d '{"kind": "task", "title": "Book flights", "due": "2027-02-01"}'
+  -d '{"title": "Book flights", "due": "2027-02-01"}'
 # → creates vault/john/Inbox/Book flights.md
+```
+
+## Try it in a browser
+
+[examples/showcase](examples/showcase) is a small web page that uses the API
+(login, Inbox, Today, Upcoming, projects, search, editing):
+
+```sh
+cargo run -p pronto-server            # terminal 1
+node examples/showcase/serve.mjs      # terminal 2 → http://localhost:5173
 ```
 
 ## OpenAPI spec and generated clients

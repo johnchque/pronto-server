@@ -7,22 +7,21 @@
 //! Before changing an item, the file is re-read from disk, so edits made by
 //! other tools (Obsidian, an editor, git) to other fields are kept.
 
+pub mod dates;
 pub mod index;
 pub mod patch;
-pub mod views;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use pronto_vault::fs::{free_dir, free_name, free_path, move_to_trash, write_atomic};
+use pronto_vault::fs::{etag, free_dir, free_name, free_path, move_to_trash, write_atomic};
 use pronto_vault::title::{file_stem, slug};
 use pronto_vault::{Document, Kind, PROJECT_FILE, Priority, ScanReport, Status, When, set_id};
 
@@ -34,8 +33,10 @@ pub const INBOX: &str = "Inbox";
 /// Where deleted files go, inside each space (same as Obsidian).
 pub const TRASH: &str = ".trash";
 
-/// An item as the API shows it. Derived from a vault file.
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+/// One vault file, as the server works with it. Fields that don't apply to
+/// the item's kind are always empty (the index enforces this); the API turns
+/// an `Item` into a typed `Project`, `Task`, `Event` or `Note`.
+#[derive(Debug, Clone)]
 pub struct Item {
     pub id: Uuid,
     pub kind: Kind,
@@ -63,14 +64,24 @@ pub struct Item {
     pub sections: Vec<String>,
     pub tags: Vec<String>,
     /// Properties Pronto doesn't interpret.
-    #[schema(value_type = Object)]
     pub extra: Map<String, Value>,
     pub created: Option<When>,
     pub updated_at: DateTime<Utc>,
+    /// Changes whenever the item's file changes. Send it back as `If-Match`
+    /// to make sure you don't overwrite someone else's edit.
+    pub etag: String,
+    /// The Markdown body, when it was loaded.
+    pub body: Option<String>,
 }
 
 impl Item {
+    /// Build from a parsed file. Properties that don't apply to the kind
+    /// (e.g. a `due` typed into a note by hand) stay in the file but aren't
+    /// part of the item.
     fn new(doc: &Document, id: Uuid, space: String, path: String, project_id: Option<Uuid>, title: String) -> Self {
+        let (task, event, project) = (doc.kind == Kind::Task, doc.kind == Kind::Event, doc.kind == Kind::Project);
+        let only = |applies: bool, w: Option<When>| if applies { w } else { None };
+        let only_text = |applies: bool, s: &Option<String>| if applies { s.clone() } else { None };
         Self {
             id,
             kind: doc.kind,
@@ -78,24 +89,26 @@ impl Item {
             space,
             path,
             project_id,
-            parent_id: doc.parent,
-            status: (doc.kind == Kind::Task).then(|| doc.status()),
-            priority: doc.priority,
-            due: doc.due,
-            scheduled: doc.scheduled,
-            completed: doc.completed,
-            start: doc.start,
-            end: doc.end,
-            timezone: doc.timezone.clone(),
-            location: doc.location.clone(),
-            repeat: doc.repeat.clone(),
-            section: doc.section.clone(),
-            color: doc.color.clone(),
-            sections: doc.sections.clone(),
+            parent_id: if task { doc.parent } else { None },
+            status: task.then(|| doc.status()),
+            priority: if task { doc.priority } else { None },
+            due: only(task, doc.due),
+            scheduled: only(task, doc.scheduled),
+            completed: only(task, doc.completed),
+            start: only(event, doc.start),
+            end: only(event, doc.end),
+            timezone: only_text(event, &doc.timezone),
+            location: only_text(event, &doc.location),
+            repeat: only_text(task || event, &doc.repeat),
+            section: only_text(!project, &doc.section),
+            color: only_text(project, &doc.color),
+            sections: if project { doc.sections.clone() } else { Vec::new() },
             tags: doc.tags.clone(),
             extra: yaml_to_json(&doc.extra),
             created: doc.created,
             updated_at: Utc::now(),
+            etag: String::new(),
+            body: Some(doc.body.clone()),
         }
     }
 }
@@ -114,6 +127,8 @@ pub enum ContentError {
         code: &'static str,
         message: String,
     },
+    /// `If-Match` didn't match: the file changed since the client read it.
+    Conflict,
     /// The file on disk can't be parsed any more (e.g. broken by hand). It is
     /// left untouched.
     Unreadable(String),
@@ -158,12 +173,9 @@ impl Content {
         Ok(report)
     }
 
-    pub async fn get(&self, id: Uuid) -> Result<Option<Item>> {
-        Ok(self.index.get(id).await?)
-    }
-
-    pub async fn body(&self, id: Uuid) -> Result<String> {
-        self.index.body(id).await?.ok_or(ContentError::NotFound)
+    /// An item, with its body if `with_body`.
+    pub async fn get(&self, id: Uuid, with_body: bool) -> Result<Option<Item>> {
+        Ok(self.index.get(id, with_body).await?)
     }
 
     pub async fn list(&self, filter: &Filter) -> Result<Vec<Item>> {
@@ -178,7 +190,7 @@ impl Content {
         }
     }
 
-    pub async fn create(&self, space: &str, kind: Kind, patch: ItemPatch) -> Result<(Item, String)> {
+    pub async fn create(&self, space: &str, kind: Kind, patch: ItemPatch) -> Result<Item> {
         let _guard = self.write_lock.lock().await;
         let title = clean_title(patch.title.as_deref().unwrap_or(""))?;
         if kind == Kind::Event && !matches!(patch.start, Some(Some(_))) {
@@ -207,22 +219,35 @@ impl Content {
         let mut doc = Document::new(kind);
         patch::apply(&mut doc, &patch)?;
 
-        let path = if kind == Kind::Project {
-            // The folder gets a slug now and keeps it, even when renamed.
-            let folder = free_dir(&dir, &slug(&title))?;
-            fs::create_dir_all(&folder)?;
-            folder.join(PROJECT_FILE)
-        } else {
-            fs::create_dir_all(&dir)?;
-            free_path(&dir, &file_stem(&title))?
-        };
-        self.write_item(doc, &path, &title, project.map(|p| p.id), space).await
+        let written = blocking({
+            let title = title.clone();
+            move || {
+                let path = if kind == Kind::Project {
+                    // The folder gets a slug now and keeps it, even when renamed.
+                    let folder = free_dir(&dir, &slug(&title))?;
+                    fs::create_dir_all(&folder)?;
+                    folder.join(PROJECT_FILE)
+                } else {
+                    fs::create_dir_all(&dir)?;
+                    free_path(&dir, &file_stem(&title))?
+                };
+                write_doc(doc, path, &title)
+            }
+        })
+        .await?;
+        self.index_written(written, &title, project.map(|p| p.id), space).await
     }
 
-    pub async fn update(&self, id: Uuid, patch: ItemPatch) -> Result<(Item, String)> {
+    /// Apply `patch`. With `if_match`, fails with [`ContentError::Conflict`]
+    /// unless the file on disk still has that etag (so edits made elsewhere,
+    /// including outside Pronto, are never silently overwritten).
+    pub async fn update(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>) -> Result<Item> {
         let _guard = self.write_lock.lock().await;
-        let current = self.index.get(id).await?.ok_or(ContentError::NotFound)?;
-        let mut doc = self.read_current(&current).await?;
+        let current = self.index.get(id, false).await?.ok_or(ContentError::NotFound)?;
+        let (mut doc, disk_etag) = self.read_current(&current).await?;
+        if if_match.is_some_and(|expected| expected != disk_etag) {
+            return Err(ContentError::Conflict);
+        }
         let path = self.abs(&current.path);
         let old_stem = file_stem_of(&path);
         let title = match &patch.title {
@@ -259,17 +284,24 @@ impl Content {
             Some(None) => (self.vault.join(&current.space).join(INBOX), None),
             Some(Some(p)) => (self.own_dir(&p), Some(p.id)),
         };
-        let desired = file_stem(&title);
-        let new_path = if !relocate || (dir == cur_dir && desired == old_stem) {
-            path.clone()
-        } else {
-            fs::create_dir_all(&dir)?;
-            free_name(&dir, &desired, ".md", (dir == cur_dir).then_some(path.as_path()))?
-        };
-        if new_path != path {
-            fs::rename(&path, &new_path)?;
-        }
-        self.write_item(doc, &new_path, &title, project_id, &current.space).await
+        let written = blocking({
+            let title = title.clone();
+            move || {
+                let desired = file_stem(&title);
+                let new_path = if !relocate || (dir == cur_dir && desired == old_stem) {
+                    path.clone()
+                } else {
+                    fs::create_dir_all(&dir)?;
+                    free_name(&dir, &desired, ".md", (dir == cur_dir).then_some(path.as_path()))?
+                };
+                if new_path != path {
+                    fs::rename(&path, &new_path)?;
+                }
+                write_doc(doc, new_path, &title)
+            }
+        })
+        .await?;
+        self.index_written(written, &title, project_id, &current.space).await
     }
 
     /// A project's folder keeps its name when the project is renamed (only
@@ -280,41 +312,69 @@ impl Content {
         doc: Document,
         title: &str,
         target: Option<Option<Item>>,
-    ) -> Result<(Item, String)> {
+    ) -> Result<Item> {
         let path = self.abs(&current.path);
         let old_dir = parent_of(&path);
-
-        let (new_dir, parent_project) = match target {
-            None => (old_dir.clone(), current.project_id),
-            Some(None) => (free_dir(&self.vault.join(&current.space), &file_name(&old_dir))?, None),
+        // Where the folder should end up (its parent folder), if it moves.
+        let (dest, parent_project) = match target {
+            None => (None, current.project_id),
+            Some(None) => (Some(self.vault.join(&current.space)), None),
             Some(Some(p)) => {
                 let dest = self.own_dir(&p);
                 if dest.starts_with(&old_dir) {
                     return Err(ContentError::invalid("project_cycle", "A project can't be moved into itself."));
                 }
-                (free_dir(&dest, &file_name(&old_dir))?, Some(p.id))
+                (Some(dest), Some(p.id))
             }
         };
+
+        let (new_dir, written) = blocking({
+            let (old_dir, title) = (old_dir.clone(), title.to_owned());
+            move || {
+                let new_dir = match dest {
+                    Some(dest) => free_dir(&dest, &file_name(&old_dir))?,
+                    None => old_dir.clone(),
+                };
+                if new_dir != old_dir {
+                    fs::rename(&old_dir, &new_dir)?;
+                }
+                let file = new_dir.join(path.file_name().expect("project file has a name"));
+                Ok((new_dir, write_doc(doc, file, &title)?))
+            }
+        })
+        .await?;
         if new_dir != old_dir {
-            fs::rename(&old_dir, &new_dir)?;
             self.index.move_dir(&self.rel(&old_dir)?, &self.rel(&new_dir)?).await?;
         }
-        let file = new_dir.join(path.file_name().expect("project file has a name"));
-        self.write_item(doc, &file, title, parent_project, &current.space).await
+        self.index_written(written, title, parent_project, &current.space).await
     }
 
     /// Move the item's file (or a project's whole folder) to the space's
     /// `.trash/`. Nothing is destroyed. A task's subtasks go with it.
-    pub async fn delete(&self, id: Uuid) -> Result<()> {
+    /// `if_match` works as in [`Content::update`].
+    pub async fn delete(&self, id: Uuid, if_match: Option<&str>) -> Result<()> {
         let _guard = self.write_lock.lock().await;
-        let current = self.index.get(id).await?.ok_or(ContentError::NotFound)?;
-        let path = self.abs(&current.path);
-        let trash = self.vault.join(&current.space).join(TRASH);
-        if current.kind == Kind::Project {
-            let dir = parent_of(&path);
-            if dir.exists() {
-                move_to_trash(&dir, &trash)?;
+        let current = self.index.get(id, false).await?.ok_or(ContentError::NotFound)?;
+        if let Some(expected) = if_match {
+            let (_, disk_etag) = self.read_current(&current).await?;
+            if expected != disk_etag {
+                return Err(ContentError::Conflict);
             }
+        }
+        let trash = self.vault.join(&current.space).join(TRASH);
+
+        if current.kind == Kind::Project {
+            let dir = parent_of(&self.abs(&current.path));
+            blocking({
+                let dir = dir.clone();
+                move || {
+                    if dir.exists() {
+                        move_to_trash(&dir, &trash)?;
+                    }
+                    Ok(())
+                }
+            })
+            .await?;
             self.index.delete_under(&self.rel(&dir)?).await?;
             self.index.delete(id).await?;
             return Ok(());
@@ -326,18 +386,24 @@ impl Content {
         while next < doomed.len() && doomed.len() < 10_000 {
             for child in self.index.children(doomed[next].id).await? {
                 if !doomed.iter().any(|d| d.id == child)
-                    && let Some(item) = self.index.get(child).await?
+                    && let Some(item) = self.index.get(child, false).await?
                 {
                     doomed.push(item);
                 }
             }
             next += 1;
         }
-        for item in doomed {
-            let path = self.abs(&item.path);
-            if path.exists() {
-                move_to_trash(&path, &trash)?;
+        let paths: Vec<PathBuf> = doomed.iter().map(|i| self.abs(&i.path)).collect();
+        blocking(move || {
+            for path in paths {
+                if path.exists() {
+                    move_to_trash(&path, &trash)?;
+                }
             }
+            Ok(())
+        })
+        .await?;
+        for item in doomed {
             self.index.delete(item.id).await?;
         }
         Ok(())
@@ -345,44 +411,45 @@ impl Content {
 
     // ---------- helpers ----------
 
-    /// Write `doc` to `path`, then update the index. Projects always store
-    /// their `title`; other items only when the file name can't carry it.
-    async fn write_item(
+    /// Record a freshly written file in the index.
+    async fn index_written(
         &self,
-        mut doc: Document,
-        path: &Path,
+        Written { path, doc, etag }: Written,
         title: &str,
         project_id: Option<Uuid>,
         space: &str,
-    ) -> Result<(Item, String)> {
-        let needs_title = doc.kind == Kind::Project || file_stem_of(path) != title;
-        doc.title = needs_title.then(|| title.to_owned());
-        write_atomic(path, doc.to_markdown().as_bytes())?;
+    ) -> Result<Item> {
         let id = doc.id.expect("documents being written always have an id");
-        let item = Item::new(&doc, id, space.to_owned(), self.rel(path)?, project_id, title.to_owned());
-        self.index.upsert(&item, &doc.body).await?;
-        Ok((item, doc.body))
+        let mut item = Item::new(&doc, id, space.to_owned(), self.rel(&path)?, project_id, title.to_owned());
+        item.etag = etag;
+        self.index.upsert(&item).await?;
+        Ok(item)
     }
 
     /// Re-read an item's file, so changes made outside Pronto aren't lost.
-    async fn read_current(&self, item: &Item) -> Result<Document> {
-        let text = match fs::read_to_string(self.abs(&item.path)) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.index.delete(item.id).await?;
-                return Err(ContentError::NotFound);
-            }
-            Err(e) => return Err(e.into()),
+    /// Returns the document and the file's current etag.
+    async fn read_current(&self, item: &Item) -> Result<(Document, String)> {
+        let path = self.abs(&item.path);
+        let name = file_name(&path);
+        let text = blocking(move || match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        })
+        .await?;
+        let Some(text) = text else {
+            self.index.delete(item.id).await?;
+            return Err(ContentError::NotFound);
         };
         let doc = Document::parse(&text).map_err(|e| ContentError::Unreadable(format!("{}: {e}", item.path)))?.document;
         if doc.id != Some(item.id) {
             return Err(ContentError::Unreadable(format!("{} no longer has this item's id", item.path)));
         }
-        Ok(doc)
+        Ok((doc, etag(&name, text.as_bytes())))
     }
 
     async fn project_in(&self, id: Uuid, space: &str) -> Result<Item> {
-        match self.index.get(id).await? {
+        match self.index.get(id, false).await? {
             Some(p) if p.kind == Kind::Project && p.space == space => Ok(p),
             _ => Err(ContentError::invalid("invalid_project", "No such project in this space.")),
         }
@@ -390,9 +457,9 @@ impl Content {
 
     async fn check_parent(&self, parent: Uuid, space: &str, this: Option<Uuid>) -> Result<Item> {
         let item =
-            self.index.get(parent).await?.filter(|p| p.kind == Kind::Task && p.space == space).ok_or_else(|| {
-                ContentError::invalid("invalid_parent", "The parent must be a task in the same space.")
-            })?;
+            self.index.get(parent, false).await?.filter(|p| p.kind == Kind::Task && p.space == space).ok_or_else(
+                || ContentError::invalid("invalid_parent", "The parent must be a task in the same space."),
+            )?;
         if let Some(this) = this
             && self.index.parent_chain(parent).await?.contains(&this)
         {
@@ -419,6 +486,30 @@ impl Content {
     }
 }
 
+/// A file Pronto just wrote.
+struct Written {
+    path: PathBuf,
+    doc: Document,
+    etag: String,
+}
+
+/// Run file system work on the blocking pool, so slow disks never stall the
+/// async worker threads that serve other requests.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| ContentError::Internal(e.into()))?
+}
+
+/// Write `doc` to `path` (blocking). Projects always store their `title`;
+/// other items only when the file name can't carry it.
+fn write_doc(mut doc: Document, path: PathBuf, title: &str) -> Result<Written> {
+    let needs_title = doc.kind == Kind::Project || file_stem_of(&path) != title;
+    doc.title = needs_title.then(|| title.to_owned());
+    let text = doc.to_markdown();
+    write_atomic(&path, text.as_bytes())?;
+    let etag = etag(&file_name(&path), text.as_bytes());
+    Ok(Written { path, doc, etag })
+}
+
 fn parent_of(path: &Path) -> PathBuf {
     path.parent().map(Path::to_path_buf).unwrap_or_default()
 }
@@ -433,7 +524,7 @@ fn file_stem_of(path: &Path) -> String {
 
 /// Scan the vault, give ids to files that lack one, and turn every file into
 /// an index row.
-fn load_vault(vault: &Path) -> anyhow::Result<(ScanReport, Vec<(Item, String)>)> {
+fn load_vault(vault: &Path) -> anyhow::Result<(ScanReport, Vec<Item>)> {
     let mut report = pronto_vault::scan(vault)?;
 
     // When files share an id, the oldest one is the original and keeps it;
@@ -459,12 +550,14 @@ fn load_vault(vault: &Path) -> anyhow::Result<(ScanReport, Vec<(Item, String)>)>
         let full = vault.join(&file.path);
         let result = fs::read_to_string(&full).and_then(|text| {
             let id = Uuid::now_v7();
-            write_atomic(&full, set_id(&text, id).as_bytes()).map(|()| id)
+            let text = set_id(&text, id);
+            write_atomic(&full, text.as_bytes()).map(|()| (id, etag(&file_name(&full), text.as_bytes())))
         });
         match result {
-            Ok(id) => {
+            Ok((id, new_etag)) => {
                 info!(path = %file.path.display(), %id, "assigned id");
                 file.document.id = Some(id);
+                file.etag = new_etag;
             }
             Err(e) => warn!(path = %file.path.display(), "can't assign an id, skipping: {e}"),
         }
@@ -475,18 +568,28 @@ fn load_vault(vault: &Path) -> anyhow::Result<(ScanReport, Vec<(Item, String)>)>
         report.files.iter().filter_map(|f| Some((f.own_project_dir()?.to_path_buf(), f.document.id?))).collect();
 
     let mut items = Vec::with_capacity(report.files.len());
+    let mut invalid = Vec::new();
     for f in &report.files {
         let Some(id) = f.document.id else { continue };
+        if f.document.kind == Kind::Event && f.document.start.is_none() {
+            invalid.push(pronto_vault::scan::ScanError {
+                path: f.path.clone(),
+                message: "event has no valid `start`; it's left out until one is added".into(),
+            });
+            continue;
+        }
         let Some(path) = f.path.to_str() else {
             warn!(path = %f.path.display(), "file name isn't valid UTF-8, skipping");
             continue;
         };
         let project_id = f.project_dir.as_ref().and_then(|d| project_ids.get(d)).copied();
         let mut item = Item::new(&f.document, id, f.space.clone(), path.to_owned(), project_id, f.title.clone());
+        item.etag = f.etag.clone();
         if let Ok(modified) = fs::metadata(vault.join(&f.path)).and_then(|m| m.modified()) {
             item.updated_at = modified.into();
         }
-        items.push((item, f.document.body.clone()));
+        items.push(item);
     }
+    report.errors.extend(invalid);
     Ok((report, items))
 }

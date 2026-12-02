@@ -1,5 +1,11 @@
 //! `index.db`: a queryable copy of the vault. Disposable: it is deleted and
-//! rebuilt from the files on every start, so it has no migrations.
+//! rebuilt from the files on every start, so its schema lives here, in code,
+//! with no migrations.
+//!
+//! One `items` table holds all four kinds ("single-table inheritance"): they
+//! share most fields and are often queried together (search, project
+//! contents, folder moves, sync). Per-kind rules are enforced with `CHECK`
+//! constraints, and per-kind queries use partial indexes.
 //!
 //! Paths are relative to the vault root with `/` separators.
 
@@ -7,67 +13,119 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use uuid::Uuid;
 
-use pronto_vault::{Kind, Priority, Status};
+use pronto_vault::{Kind, Priority, Status, When};
 
 use super::Item;
 
-const SCHEMA: &str = "
+const SCHEMA: &str = r#"
 CREATE TABLE items (
-    id         TEXT PRIMARY KEY,
-    space      TEXT NOT NULL,      -- top-level vault folder
-    path       TEXT NOT NULL UNIQUE,
-    kind       TEXT NOT NULL,
-    project_id TEXT,
-    parent_id  TEXT,
-    status     TEXT,
-    title      TEXT NOT NULL,
-    tags       TEXT NOT NULL,      -- space-separated, for search
-    data       TEXT NOT NULL,      -- the Item as JSON
-    body       TEXT NOT NULL
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('project', 'task', 'event', 'note')),
+    space       TEXT NOT NULL,          -- top-level vault folder
+    path        TEXT NOT NULL UNIQUE,
+    project_id  TEXT,                   -- for projects: the parent project
+    title       TEXT NOT NULL,
+    section     TEXT,
+    -- tasks
+    parent_id   TEXT,
+    status      TEXT CHECK (status IN ('todo', 'done', 'cancelled')),
+    priority    INTEGER CHECK (priority BETWEEN 1 AND 4),   -- 1 low … 4 urgent
+    due         TEXT,
+    scheduled   TEXT,
+    completed   TEXT,
+    -- events
+    start_at    TEXT,
+    end_at      TEXT,
+    timezone    TEXT,
+    location    TEXT,
+    -- tasks and events
+    repeat      TEXT,
+    -- projects
+    color       TEXT,
+    sections    TEXT,                   -- JSON array, in display order
+    -- all
+    created     TEXT,
+    updated_at  TEXT NOT NULL,
+    etag        TEXT NOT NULL,
+    extra       TEXT NOT NULL,          -- JSON object: properties Pronto doesn't interpret
+    tags_text   TEXT NOT NULL,          -- tags joined by spaces, for full-text search only
+    body        TEXT NOT NULL,
+
+    CHECK (kind = 'task' OR (parent_id IS NULL AND status IS NULL AND priority IS NULL
+                             AND due IS NULL AND scheduled IS NULL AND completed IS NULL)),
+    CHECK (kind <> 'task' OR status IS NOT NULL),
+    CHECK (kind = 'event' OR (start_at IS NULL AND end_at IS NULL AND timezone IS NULL AND location IS NULL)),
+    CHECK (kind <> 'event' OR start_at IS NOT NULL),
+    CHECK (kind IN ('task', 'event') OR repeat IS NULL),
+    CHECK (kind = 'project' OR (color IS NULL AND sections IS NULL)),
+    CHECK (kind <> 'project' OR section IS NULL)
 );
-CREATE INDEX items_space   ON items(space, kind);
-CREATE INDEX items_project ON items(project_id);
-CREATE INDEX items_parent  ON items(parent_id);
+CREATE INDEX items_space_kind ON items(space, kind);
+CREATE INDEX items_project    ON items(project_id);
+CREATE INDEX items_parent     ON items(parent_id) WHERE kind = 'task';
+CREATE INDEX tasks_open_dated ON items(space, coalesce(scheduled, due)) WHERE kind = 'task' AND status = 'todo';
+CREATE INDEX events_by_start  ON items(space, start_at) WHERE kind = 'event';
+
+CREATE TABLE item_tags (
+    item_id  TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    tag      TEXT NOT NULL,
+    PRIMARY KEY (item_id, tag)
+);
+CREATE INDEX item_tags_tag ON item_tags(tag COLLATE NOCASE);
 
 -- Full-text search over title, body and tags. Accents are ignored
 -- (`cafe` finds `Café`). Kept in sync with `items` by the triggers below.
 CREATE VIRTUAL TABLE items_fts USING fts5(
-    title, body, tags,
+    title, body, tags_text,
     content = 'items', content_rowid = 'rowid',
     tokenize = 'unicode61 remove_diacritics 2'
 );
 CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
-    INSERT INTO items_fts (rowid, title, body, tags) VALUES (new.rowid, new.title, new.body, new.tags);
+    INSERT INTO items_fts (rowid, title, body, tags_text) VALUES (new.rowid, new.title, new.body, new.tags_text);
 END;
 CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
-    INSERT INTO items_fts (items_fts, rowid, title, body, tags) VALUES ('delete', old.rowid, old.title, old.body, old.tags);
+    INSERT INTO items_fts (items_fts, rowid, title, body, tags_text)
+    VALUES ('delete', old.rowid, old.title, old.body, old.tags_text);
 END;
 CREATE TRIGGER items_au AFTER UPDATE ON items BEGIN
-    INSERT INTO items_fts (items_fts, rowid, title, body, tags) VALUES ('delete', old.rowid, old.title, old.body, old.tags);
-    INSERT INTO items_fts (rowid, title, body, tags) VALUES (new.rowid, new.title, new.body, new.tags);
+    INSERT INTO items_fts (items_fts, rowid, title, body, tags_text)
+    VALUES ('delete', old.rowid, old.title, old.body, old.tags_text);
+    INSERT INTO items_fts (rowid, title, body, tags_text) VALUES (new.rowid, new.title, new.body, new.tags_text);
 END;
-";
+"#;
 
 pub struct Index {
     pool: SqlitePool,
 }
 
 /// Which items to list. `None` means "don't filter on this".
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Filter {
     pub spaces: Vec<String>,
-    /// `Some(None)` = items without a project.
-    pub project: Option<Option<Uuid>>,
     pub kind: Option<Kind>,
+    /// `Some(None)`: items without a project (for projects: top-level ones).
+    pub project: Option<Option<Uuid>>,
+    /// Tasks: `Some(None)` = top-level tasks only.
+    pub parent: Option<Option<Uuid>>,
+    /// `Some(None)`: items without a section.
+    pub section: Option<Option<String>>,
     pub status: Option<Status>,
     pub priority: Option<Priority>,
     /// Case-insensitive, like Obsidian tags.
     pub tag: Option<String>,
-    pub parent: Option<Uuid>,
+    /// Coarse date window (a day of slack each side, so time zones can be
+    /// applied exactly afterwards): tasks by `scheduled`/`due`, events by the
+    /// days they cover.
+    pub date_from: Option<NaiveDate>,
+    pub date_to: Option<NaiveDate>,
+    /// Load bodies (they can be large; lists leave them out by default).
+    pub with_body: bool,
 }
 
 /// A search hit: the item and an excerpt of its body around the match,
@@ -95,6 +153,7 @@ impl Index {
             .journal_mode(SqliteJournalMode::Wal)
             // It's a cache: losing the last writes in a power cut is fine.
             .synchronous(SqliteSynchronous::Off)
+            .foreign_keys(true)
             .busy_timeout(Duration::from_secs(5));
         let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await?;
@@ -102,16 +161,16 @@ impl Index {
     }
 
     /// Replace the whole index in one transaction.
-    pub async fn replace_all(&self, items: &[(Item, String)]) -> sqlx::Result<()> {
+    pub async fn replace_all(&self, items: &[Item]) -> sqlx::Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM items").execute(&mut *tx).await?;
-        for (item, body) in items {
-            insert(&mut tx, item, body).await?;
+        for item in items {
+            insert(&mut tx, item).await?;
         }
         tx.commit().await
     }
 
-    pub async fn upsert(&self, item: &Item, body: &str) -> sqlx::Result<()> {
+    pub async fn upsert(&self, item: &Item) -> sqlx::Result<()> {
         let mut tx = self.pool.begin().await?;
         // A stale row may still claim this path (e.g. a file replaced on disk).
         sqlx::query("DELETE FROM items WHERE id = ?1 OR path = ?2")
@@ -119,29 +178,27 @@ impl Index {
             .bind(&item.path)
             .execute(&mut *tx)
             .await?;
-        insert(&mut tx, item, body).await?;
+        insert(&mut tx, item).await?;
         tx.commit().await
     }
 
-    pub async fn get(&self, id: Uuid) -> sqlx::Result<Option<Item>> {
-        let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM items i WHERE id = ?"))
+    pub async fn get(&self, id: Uuid, with_body: bool) -> sqlx::Result<Option<Item>> {
+        let row: Option<Row> = sqlx::query_as(&format!("{} WHERE i.id = ?", select(with_body, "items i")))
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await?;
         row.map(Row::into_item).transpose()
     }
 
-    pub async fn body(&self, id: Uuid) -> sqlx::Result<Option<String>> {
-        sqlx::query_scalar("SELECT body FROM items WHERE id = ?").bind(id.to_string()).fetch_optional(&self.pool).await
-    }
-
+    /// Matching items, in path order (callers sort for display).
     pub async fn list(&self, filter: &Filter) -> sqlx::Result<Vec<Item>> {
         if filter.spaces.is_empty() {
             return Ok(Vec::new());
         }
-        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {COLUMNS} FROM items i WHERE "));
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(select(filter.with_body, "items i"));
+        q.push(" WHERE ");
         push_filter(&mut q, filter);
-        q.push(" ORDER BY path");
+        q.push(" ORDER BY i.path");
         let rows: Vec<Row> = q.build_query_as().fetch_all(&self.pool).await?;
         rows.into_iter().map(Row::into_item).collect()
     }
@@ -152,12 +209,8 @@ impl Index {
         if filter.spaces.is_empty() {
             return Ok(Vec::new());
         }
-        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!(
-            "SELECT {COLUMNS}, snippet(items_fts, 1, '<mark>', '</mark>', '…', 16) AS snippet
-             FROM items_fts JOIN items i ON i.rowid = items_fts.rowid
-             WHERE items_fts MATCH "
-        ));
-        q.push_bind(query).push(" AND ");
+        let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(search_select(filter.with_body));
+        q.push_bind(query.to_owned()).push(" AND ");
         push_filter(&mut q, filter);
         // Title matches count most, then tags, then body.
         q.push(" ORDER BY bm25(items_fts, 10.0, 1.0, 5.0) LIMIT ").push_bind(limit);
@@ -167,7 +220,7 @@ impl Index {
 
     /// Ids of the direct subtasks of `id`.
     pub async fn children(&self, id: Uuid) -> sqlx::Result<Vec<Uuid>> {
-        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM items WHERE parent_id = ?")
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM items WHERE kind = 'task' AND parent_id = ?")
             .bind(id.to_string())
             .fetch_all(&self.pool)
             .await?;
@@ -220,7 +273,30 @@ impl Index {
     }
 }
 
-const COLUMNS: &str = "i.space, i.path, i.project_id, i.data";
+/// Every item column, selected from `from` (which must alias items as `i`).
+const COLUMNS: &str = "i.id, i.kind, i.space, i.path, i.project_id, i.title, i.section, i.parent_id, i.status,
+    i.priority, i.due, i.scheduled, i.completed, i.start_at, i.end_at, i.timezone, i.location, i.repeat,
+    i.color, i.sections, i.created, i.updated_at, i.etag, i.extra,
+    (SELECT json_group_array(tag) FROM
+        (SELECT tag FROM item_tags t WHERE t.item_id = i.id ORDER BY t.position)) AS tags";
+
+fn body_column(with_body: bool) -> &'static str {
+    if with_body { "i.body" } else { "NULL" }
+}
+
+fn select(with_body: bool, from: &str) -> String {
+    format!("SELECT {COLUMNS}, {} AS body FROM {from}", body_column(with_body))
+}
+
+/// Search query up to `MATCH `; the caller binds the query next.
+fn search_select(with_body: bool) -> String {
+    format!(
+        "SELECT {COLUMNS}, {} AS body, snippet(items_fts, 1, '<mark>', '</mark>', '…', 16) AS snippet
+         FROM items_fts JOIN items i ON i.rowid = items_fts.rowid
+         WHERE items_fts MATCH ",
+        body_column(with_body)
+    )
+}
 
 /// `WHERE` conditions for `filter`, on table alias `i`.
 fn push_filter(q: &mut QueryBuilder<Sqlite>, filter: &Filter) {
@@ -230,7 +306,10 @@ fn push_filter(q: &mut QueryBuilder<Sqlite>, filter: &Filter) {
         spaces.push_bind(space.clone());
     }
     q.push(")");
-    match filter.project {
+    if let Some(kind) = filter.kind {
+        q.push(" AND i.kind = ").push_bind(kind.as_str());
+    }
+    match &filter.project {
         Some(Some(id)) => {
             q.push(" AND i.project_id = ").push_bind(id.to_string());
         }
@@ -239,22 +318,51 @@ fn push_filter(q: &mut QueryBuilder<Sqlite>, filter: &Filter) {
         }
         None => {}
     }
-    if let Some(kind) = filter.kind {
-        q.push(" AND i.kind = ").push_bind(kind.as_str());
+    match &filter.parent {
+        Some(Some(id)) => {
+            q.push(" AND i.parent_id = ").push_bind(id.to_string());
+        }
+        Some(None) => {
+            q.push(" AND i.parent_id IS NULL");
+        }
+        None => {}
+    }
+    match &filter.section {
+        Some(Some(name)) => {
+            q.push(" AND i.section = ").push_bind(name.clone());
+        }
+        Some(None) => {
+            q.push(" AND i.section IS NULL");
+        }
+        None => {}
     }
     if let Some(status) = filter.status {
         q.push(" AND i.status = ").push_bind(status.as_str());
     }
     if let Some(priority) = filter.priority {
-        q.push(" AND json_extract(i.data, '$.priority') = ").push_bind(priority.as_str());
+        q.push(" AND i.priority = ").push_bind(priority_rank(priority));
     }
     if let Some(tag) = &filter.tag {
-        q.push(" AND EXISTS (SELECT 1 FROM json_each(i.data, '$.tags') WHERE lower(value) = lower(")
+        q.push(" AND EXISTS (SELECT 1 FROM item_tags t WHERE t.item_id = i.id AND t.tag = ")
             .push_bind(tag.clone())
-            .push("))");
+            .push(" COLLATE NOCASE)");
     }
-    if let Some(parent) = filter.parent {
-        q.push(" AND i.parent_id = ").push_bind(parent.to_string());
+    if filter.date_from.is_some() || filter.date_to.is_some() {
+        let from = filter.date_from.and_then(|d| d.checked_sub_days(Days::new(1))).map(|d| d.to_string());
+        let to = filter.date_to.and_then(|d| d.checked_add_days(Days::new(1))).map(|d| d.to_string());
+        // Dates are stored in their written form, whose first 10 characters
+        // are always the calendar date.
+        let (first_day, last_day) = match filter.kind {
+            Some(Kind::Event) => ("substr(i.start_at, 1, 10)", "substr(coalesce(i.end_at, i.start_at), 1, 10)"),
+            _ => ("substr(coalesce(i.scheduled, i.due), 1, 10)", "substr(coalesce(i.scheduled, i.due), 1, 10)"),
+        };
+        q.push(format!(" AND {first_day} IS NOT NULL"));
+        if let Some(from) = from {
+            q.push(format!(" AND {last_day} >= ")).push_bind(from);
+        }
+        if let Some(to) = to {
+            q.push(format!(" AND {first_day} <= ")).push_bind(to);
+        }
     }
 }
 
@@ -269,6 +377,49 @@ pub fn fts_query(input: &str) -> Option<String> {
     Some(query.join(" "))
 }
 
+fn priority_rank(p: Priority) -> i64 {
+    match p {
+        Priority::Low => 1,
+        Priority::Medium => 2,
+        Priority::High => 3,
+        Priority::Urgent => 4,
+    }
+}
+
+fn priority_from_rank(rank: i64) -> Option<Priority> {
+    [Priority::Low, Priority::Medium, Priority::High, Priority::Urgent].get(usize::try_from(rank - 1).ok()?).copied()
+}
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: String,
+    kind: String,
+    space: String,
+    path: String,
+    project_id: Option<String>,
+    title: String,
+    section: Option<String>,
+    parent_id: Option<String>,
+    status: Option<String>,
+    priority: Option<i64>,
+    due: Option<String>,
+    scheduled: Option<String>,
+    completed: Option<String>,
+    start_at: Option<String>,
+    end_at: Option<String>,
+    timezone: Option<String>,
+    location: Option<String>,
+    repeat: Option<String>,
+    color: Option<String>,
+    sections: Option<String>,
+    created: Option<String>,
+    updated_at: DateTime<Utc>,
+    etag: String,
+    extra: String,
+    tags: String,
+    body: Option<String>,
+}
+
 #[derive(sqlx::FromRow)]
 struct HitRow {
     #[sqlx(flatten)]
@@ -276,51 +427,102 @@ struct HitRow {
     snippet: String,
 }
 
-#[derive(sqlx::FromRow)]
-struct Row {
-    space: String,
-    path: String,
-    project_id: Option<String>,
-    data: String,
+fn decode<E: Into<Box<dyn std::error::Error + Send + Sync>>>(e: E) -> sqlx::Error {
+    sqlx::Error::Decode(e.into())
 }
 
 impl Row {
-    /// Location columns are authoritative: folder moves update them without
-    /// rewriting `data`.
     fn into_item(self) -> sqlx::Result<Item> {
-        let mut item: Item = serde_json::from_str(&self.data).map_err(|e| sqlx::Error::Decode(e.into()))?;
-        item.space = self.space;
-        item.path = self.path;
-        item.project_id = self.project_id.and_then(|p| p.parse().ok());
-        Ok(item)
+        let when = |s: Option<String>| s.and_then(|s| s.parse::<When>().ok());
+        let uuid = |s: Option<String>| s.and_then(|s| s.parse::<Uuid>().ok());
+        Ok(Item {
+            id: self.id.parse().map_err(decode)?,
+            kind: self.kind.parse().map_err(|()| decode(format!("bad kind {:?}", self.kind)))?,
+            title: self.title,
+            space: self.space,
+            path: self.path,
+            project_id: uuid(self.project_id),
+            parent_id: uuid(self.parent_id),
+            status: self.status.and_then(|s| s.parse().ok()),
+            priority: self.priority.and_then(priority_from_rank),
+            due: when(self.due),
+            scheduled: when(self.scheduled),
+            completed: when(self.completed),
+            start: when(self.start_at),
+            end: when(self.end_at),
+            timezone: self.timezone,
+            location: self.location,
+            repeat: self.repeat,
+            section: self.section,
+            color: self.color,
+            sections: self.sections.map(|s| serde_json::from_str(&s)).transpose().map_err(decode)?.unwrap_or_default(),
+            tags: serde_json::from_str(&self.tags).map_err(decode)?,
+            extra: serde_json::from_str(&self.extra).map_err(decode)?,
+            created: when(self.created),
+            updated_at: self.updated_at,
+            etag: self.etag,
+            body: self.body,
+        })
     }
 }
 
-async fn insert(tx: &mut sqlx::Transaction<'_, Sqlite>, item: &Item, body: &str) -> sqlx::Result<()> {
-    let data = serde_json::to_string(item).map_err(|e| sqlx::Error::Encode(e.into()))?;
+async fn insert(tx: &mut sqlx::Transaction<'_, Sqlite>, item: &Item) -> sqlx::Result<()> {
+    let text = |w: Option<When>| w.map(|w| w.to_string());
+    let encode = |e: serde_json::Error| sqlx::Error::Encode(e.into());
+    let sections = match item.kind {
+        Kind::Project => Some(serde_json::to_string(&item.sections).map_err(encode)?),
+        _ => None,
+    };
     sqlx::query(
-        "INSERT INTO items (id, space, path, kind, project_id, parent_id, status, title, tags, data, body)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO items (id, kind, space, path, project_id, title, section, parent_id, status, priority,
+                            due, scheduled, completed, start_at, end_at, timezone, location, repeat,
+                            color, sections, created, updated_at, etag, extra, tags_text, body)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(item.id.to_string())
+    .bind(item.kind.as_str())
     .bind(&item.space)
     .bind(&item.path)
-    .bind(item.kind.as_str())
     .bind(item.project_id.map(|id| id.to_string()))
+    .bind(&item.title)
+    .bind(&item.section)
     .bind(item.parent_id.map(|id| id.to_string()))
     .bind(item.status.map(Status::as_str))
-    .bind(&item.title)
+    .bind(item.priority.map(priority_rank))
+    .bind(text(item.due))
+    .bind(text(item.scheduled))
+    .bind(text(item.completed))
+    .bind(text(item.start))
+    .bind(text(item.end))
+    .bind(&item.timezone)
+    .bind(&item.location)
+    .bind(&item.repeat)
+    .bind(&item.color)
+    .bind(sections)
+    .bind(text(item.created))
+    .bind(item.updated_at)
+    .bind(&item.etag)
+    .bind(serde_json::to_string(&item.extra).map_err(encode)?)
     .bind(item.tags.join(" "))
-    .bind(data)
-    .bind(body)
+    .bind(item.body.as_deref().unwrap_or(""))
     .execute(&mut **tx)
     .await?;
+    for (position, tag) in item.tags.iter().enumerate() {
+        // OR IGNORE: a hand-edited file may list the same tag twice.
+        sqlx::query("INSERT OR IGNORE INTO item_tags (item_id, position, tag) VALUES (?, ?, ?)")
+            .bind(item.id.to_string())
+            .bind(position as i64)
+            .bind(tag)
+            .execute(&mut **tx)
+            .await?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fts_query;
+    use super::{fts_query, priority_from_rank, priority_rank};
+    use pronto_vault::Priority;
 
     #[test]
     fn builds_safe_prefix_queries() {
@@ -328,5 +530,14 @@ mod tests {
         assert_eq!(fts_query(r#"a" OR title:x*"#).unwrap(), r#""a" "OR" "title" "x"*"#);
         assert_eq!(fts_query("Café").unwrap(), r#""Café"*"#);
         assert_eq!(fts_query("  -- ** "), None);
+    }
+
+    #[test]
+    fn priority_ranks_roundtrip() {
+        for p in [Priority::Low, Priority::Medium, Priority::High, Priority::Urgent] {
+            assert_eq!(priority_from_rank(priority_rank(p)), Some(p));
+        }
+        assert_eq!(priority_from_rank(0), None);
+        assert_eq!(priority_from_rank(5), None);
     }
 }

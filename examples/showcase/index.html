@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pronto showcase</title>
+<style>
+  :root {
+    --bg: #fafaf9; --panel: #ffffff; --text: #1c1917; --muted: #78716c; --line: #e7e5e4;
+    --accent: #2563eb; --accent-soft: #dbeafe; --danger: #dc2626; --ok: #16a34a;
+    --urgent: #dc2626; --high: #ea580c; --medium: #2563eb; --low: #78716c;
+    --radius: 8px; color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1917; --panel: #242120; --text: #f5f5f4; --muted: #a8a29e; --line: #3a3634;
+      --accent: #60a5fa; --accent-soft: #1e3a5f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 10px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.link { border: 0; background: none; padding: 0; color: var(--accent); }
+  button.danger { color: var(--danger); }
+  input, select, textarea { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 8px; }
+  input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); }
+
+  /* Login */
+  #auth { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+  #auth form { width: 320px; display: grid; gap: 12px; background: var(--panel); padding: 24px; border: 1px solid var(--line); border-radius: 12px; }
+  #auth h1 { margin: 0; font-size: 20px; }
+
+  /* App shell */
+  #app { display: grid; grid-template-columns: 230px 1fr; min-height: 100vh; }
+  #app.with-detail { grid-template-columns: 230px 1fr 360px; }
+  nav { border-right: 1px solid var(--line); padding: 16px 12px; display: flex; flex-direction: column; gap: 4px; }
+  nav .brand { font-weight: 700; font-size: 16px; padding: 0 8px 12px; }
+  nav button.nav { border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 6px; display: flex; gap: 8px; align-items: center; }
+  nav button.nav.active { background: var(--accent-soft); }
+  nav h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 16px 8px 4px; display: flex; justify-content: space-between; }
+  nav .me { margin-top: auto; padding: 8px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+
+  main { padding: 20px 28px; max-width: 820px; width: 100%; }
+  header.top { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+  header.top h1 { margin: 0; font-size: 22px; flex: 1; }
+  #search { width: 220px; }
+  .overview { white-space: pre-wrap; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; margin-bottom: 16px; }
+
+  form.quick { display: flex; gap: 8px; margin-bottom: 16px; }
+  form.quick input[name=title] { flex: 1; }
+
+  section.group { margin-bottom: 20px; }
+  section.group h3 { font-size: 13px; margin: 0 0 6px; display: flex; gap: 8px; align-items: baseline; }
+  section.group h3 .count { color: var(--muted); font-weight: 400; }
+  ul.items { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  ul.items li { display: flex; gap: 10px; align-items: flex-start; padding: 8px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  ul.items li:hover { background: color-mix(in srgb, var(--accent-soft) 40%, transparent); }
+  ul.items li.selected { background: var(--accent-soft); }
+  ul.items li .main { flex: 1; min-width: 0; }
+  ul.items li .meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+  ul.items li.done .title { text-decoration: line-through; color: var(--muted); }
+  .check { width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; border: 2px solid var(--muted); background: none; padding: 0; flex: none; }
+  .check.p-urgent { border-color: var(--urgent); } .check.p-high { border-color: var(--high); }
+  .check.p-medium { border-color: var(--medium); }
+  .check.done { background: var(--ok); border-color: var(--ok); }
+  .icon { width: 18px; text-align: center; flex: none; }
+  .late { color: var(--danger); }
+  .tag { color: var(--accent); }
+  .snippet { font-size: 12px; color: var(--muted); }
+  .snippet mark { background: #fde68a; color: #1c1917; border-radius: 2px; }
+  .empty { color: var(--muted); padding: 8px 4px; }
+
+  /* Detail panel */
+  aside { border-left: 1px solid var(--line); padding: 20px; background: var(--panel); display: flex; flex-direction: column; gap: 12px; }
+  aside .path { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); word-break: break-all; }
+  aside textarea { min-height: 200px; resize: vertical; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  aside .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  aside .actions { display: flex; gap: 8px; justify-content: space-between; }
+
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 8px; }
+</style>
+</head>
+<body>
+
+<div id="auth" class="hidden">
+  <form id="auth-form">
+    <h1>Pronto</h1>
+    <p class="muted" id="auth-hint" style="margin:0"></p>
+    <label>Username <input name="username" autocomplete="username" required></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required minlength="8"></label>
+    <button class="primary" type="submit" id="auth-submit">Log in</button>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <nav id="nav"></nav>
+  <main id="main"></main>
+  <aside id="detail" class="hidden"></aside>
+</div>
+
+<div id="toast" class="hidden" role="status"></div>
+
+<script>
+"use strict";
+
+// This page uses the plain resource API (/projects, /tasks, /events, /notes)
+// and builds its screens (Today, Upcoming, a project page) itself, the same
+// way the native apps will.
+
+// ---------- API ----------
+
+const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const tzParam = `tz=${encodeURIComponent(TZ)}`;
+let token = localStorage.getItem("pronto.token");
+
+const COLLECTION = { project: "projects", task: "tasks", event: "events", note: "notes" };
+
+async function api(method, path, body, extraHeaders = {}) {
+  const headers = { ...extraHeaders };
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    if (res.status === 401 && token) { logout(); }
+    const err = new Error(data?.error?.message ?? `${res.status} ${res.statusText}`);
+    err.code = data?.error?.code;
+    throw err;
+  }
+  return data;
+}
+
+/** All pages of a list, each item tagged with its kind. */
+async function list(kind, query = "") {
+  const items = [];
+  let cursor = null;
+  do {
+    const sep = query ? "&" : "";
+    const page = await api("GET", `/${COLLECTION[kind]}?limit=500${sep}${query}${cursor ? `&cursor=${cursor}` : ""}`);
+    items.push(...page.items.map((i) => ({ ...i, kind })));
+    cursor = page.next_cursor;
+  } while (cursor);
+  return items;
+}
+
+// ---------- tiny DOM helpers (all text goes through textContent) ----------
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+const $ = (sel) => document.querySelector(sel);
+
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), 3500);
+}
+
+async function attempt(fn) {
+  try { return await fn(); } catch (e) { toast(e.message); }
+}
+
+// ---------- dates (the API's three forms: date, floating, absolute) ----------
+
+function parseWhen(s) {
+  if (!s) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (m) return { date: new Date(+m[1], m[2] - 1, +m[3]), timed: false };
+  return { date: new Date(s), timed: true }; // no offset = local time, per JS spec
+}
+function isoDate(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+function addDays(iso, n) { const [y, m, d] = iso.split("-").map(Number); return isoDate(new Date(y, m - 1, d + n)); }
+/** The local calendar day of a When, as YYYY-MM-DD. */
+function dayOf(s) { const w = parseWhen(s); return w ? isoDate(w.date) : null; }
+const today = () => isoDate(new Date());
+const taskDay = (t) => dayOf(t.scheduled ?? t.due);
+function formatWhen(s) {
+  const w = parseWhen(s);
+  if (!w) return "";
+  const day = w.date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return w.timed ? `${day} ${w.date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}` : day;
+}
+function dayHeading(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const date = new Date(y, m - 1, d);
+  const name = date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+  if (iso === today()) return `Today · ${name}`;
+  if (iso === addDays(today(), 1)) return `Tomorrow · ${name}`;
+  return name;
+}
+
+// ---------- state ----------
+
+const state = { me: null, projects: [], view: { type: "today" }, selected: null };
+const projectName = (id) => state.projects.find((p) => p.id === id)?.title;
+
+// ---------- auth ----------
+
+async function showAuth() {
+  $("#app").classList.add("hidden");
+  $("#auth").classList.remove("hidden");
+  const info = await attempt(() => api("GET", "/server"));
+  const setup = info?.setup_required;
+  $("#auth-hint").textContent = setup
+    ? "No account yet. Create the first one; it will be the admin."
+    : `Connected to Pronto ${info?.version ?? ""}. Log in to continue.`;
+  $("#auth-submit").textContent = setup ? "Create account" : "Log in";
+  $("#auth-form").dataset.mode = setup ? "signup" : "login";
+}
+
+$("#auth-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const mode = e.target.dataset.mode;
+  attempt(async () => {
+    const session = await api("POST", `/auth/${mode}`, {
+      username: f.get("username"), password: f.get("password"), device_name: "Showcase (browser)",
+    });
+    token = session.token;
+    localStorage.setItem("pronto.token", token);
+    e.target.reset();
+    await start();
+  });
+});
+
+function logout() {
+  if (token) fetch("/api/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
+  token = null;
+  localStorage.removeItem("pronto.token");
+  showAuth();
+}
+
+// ---------- app ----------
+
+async function start() {
+  state.me = await api("GET", "/me");
+  $("#auth").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  await refresh();
+}
+
+async function refresh() {
+  state.projects = await list("project");
+  renderNav();
+  await renderMain();
+  if (state.selected) await openDetail(state.selected, { quiet: true });
+}
+
+function go(view) {
+  state.view = view;
+  closeDetail();
+  refresh();
+}
+
+function renderNav() {
+  const v = state.view;
+  const navBtn = (label, icon, view, active) =>
+    h("button", { class: `nav${active ? " active" : ""}`, onclick: () => go(view) }, h("span", { class: "icon" }, icon), label);
+  const topLevel = state.projects.filter((p) => !p.project_id);
+  const children = (id) => state.projects.filter((p) => p.project_id === id);
+  const projectBtn = (p, depth) => [
+    h("button", {
+      class: `nav${v.type === "project" && v.id === p.id ? " active" : ""}`,
+      style: `padding-left:${8 + depth * 14}px`,
+      onclick: () => go({ type: "project", id: p.id }),
+    }, h("span", { class: "dot", style: p.color ? `background:${p.color}` : null }), p.title),
+    ...children(p.id).map((c) => projectBtn(c, depth + 1)),
+  ];
+  $("#nav").replaceChildren(
+    h("div", { class: "brand" }, "Pronto"),
+    navBtn("Inbox", "📥", { type: "inbox" }, v.type === "inbox"),
+    navBtn("Today", "📅", { type: "today" }, v.type === "today"),
+    navBtn("Upcoming", "🗓️", { type: "upcoming" }, v.type === "upcoming"),
+    h("h2", {}, "Projects", h("button", { class: "link", title: "New project", onclick: newProject }, "+ New")),
+    topLevel.length ? topLevel.map((p) => projectBtn(p, 0)) : h("div", { class: "empty" }, "No projects yet"),
+    h("div", { class: "me" }, `@${state.me.user.username}`, h("button", { class: "link", onclick: logout }, "Log out")),
+  );
+}
+
+async function newProject() {
+  const title = prompt("Project name");
+  if (!title) return;
+  await attempt(async () => {
+    const p = await api("POST", "/projects", { title });
+    go({ type: "project", id: p.id });
+  });
+}
+
+// ---------- item rows ----------
+
+function itemRow(item, { showProject = true, snippet } = {}) {
+  const done = item.status === "done" || item.status === "cancelled";
+  const when = item.kind === "event" ? item.start : item.scheduled ?? item.due;
+  const lead = item.kind === "task"
+    ? h("button", {
+        class: `check${item.priority ? ` p-${item.priority}` : ""}${done ? " done" : ""}`,
+        title: done ? "Mark as not done" : "Complete",
+        onclick: (e) => { e.stopPropagation(); toggleDone(item); },
+      })
+    : h("span", { class: "icon" }, { event: "🕒", note: "📝", project: "📁" }[item.kind]);
+  const late = item.kind === "task" && !done && when && dayOf(when) < today();
+  const meta = h("div", { class: "meta" },
+    when && h("span", { class: late ? "late" : null }, formatWhen(when)),
+    item.priority && h("span", {}, `${item.priority} priority`),
+    item.location && h("span", {}, `📍 ${item.location}`),
+    showProject && item.project_id && h("span", {}, `📁 ${projectName(item.project_id) ?? "project"}`),
+    item.tags.map((t) => h("span", { class: "tag" }, `#${t}`)),
+  );
+  const snip = snippet ? h("div", { class: "snippet" }) : null;
+  if (snip) snip.innerHTML = safeSnippet(snippet);
+  return h("li", {
+    class: `${done ? "done" : ""}${state.selected?.id === item.id ? " selected" : ""}`,
+    onclick: (e) => { const li = e.currentTarget; openDetail(item).then(() => li.classList.add("selected")); },
+  }, lead, h("div", { class: "main" }, h("div", { class: "title" }, item.title), meta, snip));
+}
+
+/** Escape everything, then allow back only the server's <mark> tags. */
+function safeSnippet(s) {
+  const esc = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return esc.replace(/&lt;mark&gt;/g, "<mark>").replace(/&lt;\/mark&gt;/g, "</mark>");
+}
+
+function group(title, items, opts) {
+  return h("section", { class: "group" },
+    title && h("h3", {}, title, h("span", { class: "count" }, items.length || "")),
+    h("ul", { class: "items" }, items.length ? items.map((i) => itemRow(i, opts)) : h("li", { class: "empty" }, "Nothing here")));
+}
+
+async function toggleDone(item) {
+  const done = item.status === "done";
+  await attempt(async () => {
+    await api("PATCH", `/tasks/${item.id}`, { status: done ? "todo" : "done" }, { "if-match": `"${item.etag}"` });
+    toast(done ? "Reopened" : `Done: ${item.title}`);
+    await refresh();
+  });
+}
+
+// ---------- screens, built from plain lists ----------
+
+function quickAdd({ placeholder, defaults = {}, dateDefault = "" }) {
+  return h("form", {
+    class: "quick",
+    onsubmit: (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const body = { title: f.get("title"), ...defaults };
+      if (f.get("due")) body.due = f.get("due");
+      attempt(async () => {
+        await api("POST", "/tasks", body);
+        e.target.reset();
+        await refresh();
+        e.target.querySelector("input").focus();
+      });
+    },
+  },
+    h("input", { name: "title", placeholder, required: true, autocomplete: "off" }),
+    h("input", { name: "due", type: "date", value: dateDefault, title: "Due date" }),
+    h("button", { class: "primary", type: "submit" }, "Add"),
+  );
+}
+
+function topBar(title, extra) {
+  const search = h("input", { id: "search", type: "search", placeholder: "Search…", value: state.view.type === "search" ? state.view.q : "" });
+  search.addEventListener("input", () => {
+    clearTimeout(topBar.timer);
+    topBar.timer = setTimeout(() => {
+      const q = search.value.trim();
+      if (q) { state.view = { type: "search", q }; renderMain().then(() => { const s = $("#search"); s.focus(); s.setSelectionRange(q.length, q.length); }); }
+      else go({ type: "today" });
+    }, 200);
+  });
+  return h("header", { class: "top" }, extra, h("h1", {}, title), search);
+}
+
+/** Days an event covers, as YYYY-MM-DD, clipped to [from, to]. */
+function eventDays(e, from, to) {
+  const first = dayOf(e.start);
+  const last = e.end && dayOf(e.end) >= first ? dayOf(e.end) : first;
+  const days = [];
+  for (let d = first < from ? from : first; d <= last && d <= to; d = addDays(d, 1)) days.push(d);
+  return days;
+}
+
+const screens = {
+  async inbox() {
+    const tasks = await list("task", `status=todo&project_id=none&${tzParam}`);
+    return [topBar("Inbox"), quickAdd({ placeholder: "Add a task to the inbox…" }), group(null, tasks)];
+  },
+
+  async today() {
+    const day = today();
+    const [tasks, events] = await Promise.all([
+      list("task", `status=todo&date_to=${day}&${tzParam}`),
+      list("event", `from=${day}&to=${day}&${tzParam}`),
+    ]);
+    const overdue = tasks.filter((t) => taskDay(t) < day);
+    const due = tasks.filter((t) => taskDay(t) === day);
+    return [
+      topBar("Today"),
+      quickAdd({ placeholder: "Add a task for today…", dateDefault: day }),
+      overdue.length ? group("Overdue", overdue) : null,
+      group(dayHeading(day), due),
+      events.length ? group("Events", events) : null,
+    ];
+  },
+
+  async upcoming() {
+    const from = today();
+    const to = addDays(from, 13);
+    const [tasks, events] = await Promise.all([
+      list("task", `status=todo&date_to=${to}&${tzParam}`),
+      list("event", `from=${from}&to=${to}&${tzParam}`),
+    ]);
+    const overdue = tasks.filter((t) => taskDay(t) < from);
+    const days = new Map();
+    const at = (d) => days.get(d) ?? days.set(d, []).get(d);
+    for (const e of events) for (const d of eventDays(e, from, to)) at(d).push(e);
+    for (const t of tasks) if (taskDay(t) >= from) at(taskDay(t)).push(t);
+    const busy = [...days.keys()].sort();
+    return [
+      topBar("Upcoming", h("span", { class: "muted" }, "next 14 days")),
+      overdue.length ? group("Overdue", overdue) : null,
+      busy.length ? busy.map((d) => group(dayHeading(d), days.get(d))) : h("p", { class: "empty" }, "Nothing planned in the next two weeks."),
+    ];
+  },
+
+  async project({ id }) {
+    const q = `project_id=${id}&${tzParam}`;
+    const [p, open, done, events, notes, subprojects] = await Promise.all([
+      api("GET", `/projects/${id}`),
+      list("task", `${q}&status=todo`),
+      list("task", `${q}&status=done`),
+      list("event", q),
+      list("note", q),
+      list("project", `project_id=${id}`),
+    ]);
+    // Sections: the project's order, then any others alphabetically; unsectioned first.
+    const items = [...open, ...events];
+    const extra = [...new Set(items.map((i) => i.section).filter((s) => s && !p.sections.includes(s)))].sort();
+    const names = [null, ...p.sections, ...extra];
+    const sections = names
+      .map((name) => ({ name, items: items.filter((i) => (i.section ?? null) === name) }))
+      .filter((s) => s.name !== null || s.items.length);
+    return [
+      topBar(p.title, h("span", { class: "dot", style: `${p.color ? `background:${p.color};` : ""}width:14px;height:14px` })),
+      h("div", { style: "display:flex;gap:8px;margin-bottom:12px" },
+        h("button", { onclick: () => openDetail({ ...p, kind: "project" }) }, "Edit project"),
+        h("button", { onclick: () => newItem("note", p.id) }, "New note"),
+        h("button", { onclick: () => newItem("event", p.id) }, "New event"),
+        h("span", { class: "muted", style: "align-self:center;font-size:12px" }, p.path)),
+      p.body?.trim() ? h("div", { class: "overview" }, p.body) : null,
+      quickAdd({ placeholder: `Add a task to ${p.title}…`, defaults: { project_id: p.id } }),
+      sections.map((s) => group(s.name ?? (sections.length > 1 ? "No section" : "Tasks"), s.items, { showProject: false })),
+      subprojects.length ? group("Sub-projects", subprojects, { showProject: false }) : null,
+      group("Notes", notes, { showProject: false }),
+      done.length ? group("Completed", done, { showProject: false }) : null,
+    ];
+  },
+
+  async search({ q }) {
+    const hits = await api("GET", `/search?q=${encodeURIComponent(q)}`);
+    return [
+      topBar(`Search: “${q}”`),
+      h("section", { class: "group" }, h("ul", { class: "items" },
+        hits.length ? hits.map((hit) => itemRow(hit.item, { snippet: hit.snippet })) : h("li", { class: "empty" }, "No matches"))),
+    ];
+  },
+};
+
+async function renderMain() {
+  const content = await screens[state.view.type](state.view);
+  $("#main").replaceChildren(...content.flat().filter(Boolean));
+}
+
+async function newItem(kind, projectId) {
+  const title = prompt(kind === "note" ? "Note title" : "Event title");
+  if (!title) return;
+  const body = { title, project_id: projectId };
+  if (kind === "event") {
+    const start = prompt("When? (YYYY-MM-DD or YYYY-MM-DDTHH:MM)", `${today()}T10:00`);
+    if (!start) return;
+    body.start = start;
+  }
+  await attempt(async () => {
+    const item = await api("POST", `/${COLLECTION[kind]}`, body);
+    await refresh();
+    openDetail({ ...item, kind });
+  });
+}
+
+// ---------- detail panel ----------
+
+function closeDetail() {
+  state.selected = null;
+  $("#detail").classList.add("hidden");
+  $("#app").classList.remove("with-detail");
+}
+
+/** `ref` is any item with `id` and `kind`. */
+async function openDetail(ref, { quiet = false } = {}) {
+  const kind = ref.kind;
+  const base = `/${COLLECTION[kind]}/${ref.id}`;
+  const loaded = await attempt(() => api("GET", base));
+  if (!loaded) { if (quiet) closeDetail(); return; }
+  const item = { ...loaded, kind };
+  state.selected = { id: item.id, kind };
+  document.querySelectorAll("ul.items li.selected").forEach((li) => li.classList.remove("selected"));
+  $("#app").classList.add("with-detail");
+  const panel = $("#detail");
+  panel.classList.remove("hidden");
+
+  const field = (label, input) => h("label", {}, label, input);
+  const dateOnly = (s) => (s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : "");
+  const local = (s) => (s && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s) ? s : s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00` : "");
+  const inputs = {
+    title: h("input", { value: item.title, required: true }),
+    body: h("textarea", { placeholder: kind === "project" ? "Project overview (Markdown)" : "Notes (Markdown)" }),
+  };
+  inputs.body.value = item.body ?? "";
+  const rows = [];
+  if (kind === "task") {
+    inputs.due = h("input", { type: "date", value: dateOnly(item.due) });
+    inputs.priority = h("select", {}, ["", "low", "medium", "high", "urgent"].map((p) =>
+      h("option", { value: p, selected: (item.priority ?? "") === p }, p || "none")));
+    rows.push(h("div", { class: "row" }, field("Due", inputs.due), field("Priority", inputs.priority)));
+  }
+  if (kind === "event") {
+    inputs.start = h("input", { type: "datetime-local", value: local(item.start) });
+    inputs.end = h("input", { type: "datetime-local", value: local(item.end) });
+    inputs.location = h("input", { value: item.location ?? "" });
+    rows.push(h("div", { class: "row" }, field("Start", inputs.start), field("End", inputs.end)), field("Location", inputs.location));
+  }
+  if (kind === "project") {
+    inputs.color = h("input", { type: "color", value: item.color ?? "#2563eb" });
+    inputs.sections = h("input", { value: item.sections.join(", "), placeholder: "Packing, Admin" });
+    rows.push(field("Color", inputs.color), field("Sections (in order)", inputs.sections));
+  }
+  inputs.tags = h("input", { value: item.tags.join(", "), placeholder: "home, errands" });
+  rows.push(field("Tags", inputs.tags));
+
+  const csv = (s) => s.split(",").map((t) => t.trim()).filter(Boolean);
+  const save = () => attempt(async () => {
+    const patch = {};
+    const val = (k) => inputs[k].value.trim();
+    if (val("title") !== item.title) patch.title = val("title");
+    if (inputs.body.value !== (item.body ?? "")) patch.body = inputs.body.value;
+    if (inputs.due && val("due") !== dateOnly(item.due)) patch.due = val("due") || null;
+    if (inputs.priority && val("priority") !== (item.priority ?? "")) patch.priority = val("priority") || null;
+    if (inputs.start && val("start") !== local(item.start)) patch.start = val("start") || null;
+    if (inputs.end && val("end") !== local(item.end)) patch.end = val("end") || null;
+    if (inputs.location && val("location") !== (item.location ?? "")) patch.location = val("location") || null;
+    if (inputs.color && val("color") !== (item.color ?? "#2563eb")) patch.color = val("color");
+    if (inputs.sections && csv(val("sections")).join(",") !== item.sections.join(",")) patch.sections = csv(val("sections"));
+    if (csv(val("tags")).join(",") !== item.tags.join(",")) patch.tags = csv(val("tags"));
+    if (!Object.keys(patch).length) return toast("No changes");
+    try {
+      // If-Match: refuse to overwrite if someone (or Obsidian) changed it meanwhile.
+      await api("PATCH", base, patch, { "if-match": `"${item.etag}"` });
+    } catch (e) {
+      if (e.code !== "edit_conflict") throw e;
+      toast("This item was changed elsewhere. Showing the latest version; your edits weren't saved.");
+      return openDetail(item);
+    }
+    toast("Saved to the vault");
+    await refresh();
+  });
+
+  const remove = () => attempt(async () => {
+    const what = kind === "project" ? "this project and everything in it" : `“${item.title}”`;
+    if (!confirm(`Move ${what} to the trash?`)) return;
+    await api("DELETE", base, undefined, { "if-match": `"${item.etag}"` });
+    toast("Moved to .trash/");
+    if (state.view.type === "project" && state.view.id === item.id) go({ type: "today" });
+    else { closeDetail(); await refresh(); }
+  });
+
+  panel.replaceChildren(
+    h("div", { style: "display:flex;justify-content:space-between;align-items:center" },
+      h("strong", {}, kind[0].toUpperCase() + kind.slice(1)),
+      h("button", { class: "link", onclick: closeDetail }, "Close")),
+    h("div", { class: "path", title: "Where this lives in the vault" }, `📄 ${item.path}`),
+    field("Title", inputs.title),
+    rows,
+    field(kind === "project" ? "Overview" : "Body", inputs.body),
+    h("div", { class: "actions" },
+      h("button", { class: "danger", onclick: remove }, "Delete"),
+      h("button", { class: "primary", onclick: save }, "Save")),
+    Object.keys(item.extra ?? {}).length
+      ? h("div", { class: "muted", style: "font-size:12px" }, `Custom properties: ${JSON.stringify(item.extra)}`) : null,
+  );
+}
+
+// ---------- boot ----------
+
+(async () => {
+  if (!token) return showAuth();
+  try { await start(); } catch { showAuth(); }
+})();
+</script>
+</body>
+</html>

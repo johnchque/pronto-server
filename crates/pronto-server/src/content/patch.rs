@@ -12,64 +12,49 @@ use pronto_vault::{Document, KNOWN_PROPERTIES, Kind, Priority, Status, When};
 use super::ContentError;
 
 /// `Some(None)` = explicitly `null`; `None` = absent.
-type Nullable<T> = Option<Option<T>>;
+pub type Nullable<T> = Option<Option<T>>;
 
-#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemPatch {
     pub title: Option<String>,
     pub body: Option<String>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<Uuid>)]
     pub project_id: Nullable<Uuid>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<Uuid>)]
     pub parent_id: Nullable<Uuid>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<Status>)]
     pub status: Nullable<Status>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<Priority>)]
     pub priority: Nullable<Priority>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<When>)]
     pub due: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<When>)]
     pub scheduled: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<When>)]
     pub completed: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<When>)]
     pub start: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<When>)]
     pub end: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<String>)]
     pub timezone: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<String>)]
     pub location: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<String>)]
     pub repeat: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<String>)]
     pub section: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
-    #[schema(value_type = Option<String>)]
     pub color: Nullable<String>,
     pub tags: Option<Vec<String>>,
     /// Projects: section names, in display order.
     pub sections: Option<Vec<String>>,
     /// Your own properties. Merged key by key; `null` removes a key.
-    #[schema(value_type = Option<Object>)]
     pub extra: Option<Map<String, Value>>,
 }
 
-fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Nullable<T>, D::Error> {
+pub fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Nullable<T>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
 }
 

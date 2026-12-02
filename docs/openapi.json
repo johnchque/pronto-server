@@ -493,13 +493,13 @@
         ]
       }
     },
-    "/api/v1/items": {
+    "/api/v1/projects": {
       "get": {
         "tags": [
-          "items"
+          "projects"
         ],
-        "summary": "`GET /api/v1/items`",
-        "operationId": "listItems",
+        "summary": "List projects, by title.",
+        "operationId": "listProjects",
         "parameters": [
           {
             "name": "space_id",
@@ -512,34 +512,10 @@
           {
             "name": "project_id",
             "in": "query",
-            "description": "A project id, or `none` for items without a project.",
+            "description": "A parent project id, or `none` for top-level projects only.",
             "required": false,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "$ref": "#/components/schemas/Kind"
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "$ref": "#/components/schemas/Status"
-            }
-          },
-          {
-            "name": "priority",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "$ref": "#/components/schemas/Priority"
             }
           },
           {
@@ -551,26 +527,40 @@
             }
           },
           {
-            "name": "parent_id",
+            "name": "include",
             "in": "query",
-            "description": "Direct subtasks of this task.",
             "required": false,
             "schema": {
-              "type": "string",
-              "format": "uuid"
+              "$ref": "#/components/schemas/Include"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–500; default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "u-int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Items, without bodies",
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ItemView"
-                  }
+                  "$ref": "#/components/schemas/Page_Project"
                 }
               }
             }
@@ -587,16 +577,6 @@
           },
           "401": {
             "description": "Missing or invalid token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -614,16 +594,15 @@
       },
       "post": {
         "tags": [
-          "items"
+          "projects"
         ],
-        "summary": "`POST /api/v1/items`: `{kind, title, space_id?, project_id?, …fields}`.",
-        "description": "Without `space_id`, the item goes to the project's space, or else to\nyour personal space.",
-        "operationId": "createItem",
+        "summary": "Create one. Returns it with its `ETag`.",
+        "operationId": "createProject",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateItem"
+                "$ref": "#/components/schemas/CreateProject"
               }
             }
           },
@@ -632,10 +611,17 @@
         "responses": {
           "201": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ItemView"
+                  "$ref": "#/components/schemas/Project"
                 }
               }
             }
@@ -661,7 +647,7 @@
             }
           },
           "404": {
-            "description": "Not found",
+            "description": "Space not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -678,13 +664,13 @@
         ]
       }
     },
-    "/api/v1/items/{id}": {
+    "/api/v1/projects/{id}": {
       "get": {
         "tags": [
-          "items"
+          "projects"
         ],
-        "summary": "`GET /api/v1/items/{id}`: includes the body.",
-        "operationId": "getItem",
+        "summary": "Get one, with its body. `If-None-Match` answers 304 when unchanged.",
+        "operationId": "getProject",
         "parameters": [
           {
             "name": "id",
@@ -694,18 +680,40 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An etag you have; 304 if unchanged.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ItemView"
+                  "$ref": "#/components/schemas/Project"
                 }
               }
             }
+          },
+          "304": {
+            "description": "Unchanged since the etag you sent"
           },
           "401": {
             "description": "Missing or invalid token",
@@ -736,10 +744,10 @@
       },
       "delete": {
         "tags": [
-          "items"
+          "projects"
         ],
-        "summary": "`DELETE /api/v1/items/{id}`: moves the file (or a project's folder, with\neverything in it) to the space's `.trash/`.",
-        "operationId": "deleteItem",
+        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "operationId": "deleteProject",
         "parameters": [
           {
             "name": "id",
@@ -749,11 +757,23 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
           "204": {
-            "description": "Moved to the space's .trash/"
+            "description": "Moved to .trash/"
           },
           "401": {
             "description": "Missing or invalid token",
@@ -774,6 +794,16 @@
                 }
               }
             }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -784,10 +814,10 @@
       },
       "patch": {
         "tags": [
-          "items"
+          "projects"
         ],
-        "summary": "`PATCH /api/v1/items/{id}`: absent fields are kept, `null` clears.",
-        "operationId": "updateItem",
+        "summary": "Change fields: absent = keep, `null` = clear. Send `If-Match`\nwith the etag you have to avoid overwriting others' edits.",
+        "operationId": "updateProject",
         "parameters": [
           {
             "name": "id",
@@ -797,13 +827,25 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ItemPatch"
+                "$ref": "#/components/schemas/ProjectPatch"
               }
             }
           },
@@ -812,10 +854,17 @@
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ItemView"
+                  "$ref": "#/components/schemas/Project"
                 }
               }
             }
@@ -859,76 +908,9 @@
                 }
               }
             }
-          }
-        },
-        "security": [
-          {
-            "token": []
-          }
-        ]
-      }
-    },
-    "/api/v1/views/inbox": {
-      "get": {
-        "tags": [
-          "views"
-        ],
-        "summary": "`GET /api/v1/views/inbox`: open tasks that aren't in any project.",
-        "operationId": "getInbox",
-        "parameters": [
-          {
-            "name": "space_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
           },
-          {
-            "name": "tz",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ItemView"
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or invalid token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
+          "412": {
+            "description": "Changed since your etag; reload and retry",
             "content": {
               "application/json": {
                 "schema": {
@@ -945,13 +927,13 @@
         ]
       }
     },
-    "/api/v1/views/today": {
+    "/api/v1/tasks": {
       "get": {
         "tags": [
-          "views"
+          "tasks"
         ],
-        "summary": "`GET /api/v1/views/today`: open tasks dated today, overdue tasks, and\ntoday's events.",
-        "operationId": "getToday",
+        "summary": "List tasks. Filters combine; e.g. the Inbox is\n`status=todo&project_id=none`.",
+        "operationId": "listTasks",
         "parameters": [
           {
             "name": "space_id",
@@ -962,7 +944,50 @@
             }
           },
           {
-            "name": "tz",
+            "name": "project_id",
+            "in": "query",
+            "description": "A project id, or `none` for tasks without a project (the Inbox).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "parent_id",
+            "in": "query",
+            "description": "A parent task id, or `none` for top-level tasks only.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "description": "A section name, or `none` for tasks without a section.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Status"
+            }
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Priority"
+            }
+          },
+          {
+            "name": "tag",
             "in": "query",
             "required": false,
             "schema": {
@@ -970,93 +995,9 @@
             }
           },
           {
-            "name": "date",
+            "name": "date_from",
             "in": "query",
-            "description": "Show this day instead of today.",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "format": "date"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TodayView"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Missing or invalid token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "token": []
-          }
-        ]
-      }
-    },
-    "/api/v1/views/upcoming": {
-      "get": {
-        "tags": [
-          "views"
-        ],
-        "summary": "`GET /api/v1/views/upcoming`: day by day, e.g. \"what's on this week\".",
-        "operationId": "getUpcoming",
-        "parameters": [
-          {
-            "name": "space_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "tz",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "start",
-            "in": "query",
-            "description": "First day; default today.",
+            "description": "Only tasks dated on or after this day. A task's date is `scheduled`,\nelse `due`; undated tasks are left out when a date bound is set.",
             "required": false,
             "schema": {
               "type": "string",
@@ -1064,15 +1005,58 @@
             }
           },
           {
-            "name": "days",
+            "name": "date_to",
             "in": "query",
-            "description": "Number of days, 1–92; default 7.",
+            "description": "Only tasks dated on or before this day. Today and overdue:\n`status=todo&date_to=<today>`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "Time zone for dates and sorting (IANA name); default UTC.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TaskSort"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Include"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–500; default 100.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "u-int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1081,7 +1065,68 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UpcomingView"
+                  "$ref": "#/components/schemas/Page_Task"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Create one. Returns it with its `ETag`.",
+        "operationId": "createTask",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTask"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
                 }
               }
             }
@@ -1107,7 +1152,7 @@
             }
           },
           "404": {
-            "description": "Not found",
+            "description": "Space not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -1124,13 +1169,13 @@
         ]
       }
     },
-    "/api/v1/views/projects/{id}": {
+    "/api/v1/tasks/{id}": {
       "get": {
         "tags": [
-          "views"
+          "tasks"
         ],
-        "summary": "`GET /api/v1/views/projects/{id}`: a project's page.",
-        "operationId": "getProjectPage",
+        "summary": "Get one, with its body. `If-None-Match` answers 304 when unchanged.",
+        "operationId": "getTask",
         "parameters": [
           {
             "name": "id",
@@ -1142,29 +1187,189 @@
             }
           },
           {
-            "name": "tz",
-            "in": "query",
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An etag you have; 304 if unchanged.",
             "required": false,
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "include_completed",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean"
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
         "responses": {
           "200": {
             "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProjectView"
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the etag you sent"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "operationId": "deleteTask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Moved to .trash/"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Change fields: absent = keep, `null` = clear. Send `If-Match`\nwith the etag you have to avoid overwriting others' edits.",
+        "operationId": "updateTask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
                 }
               }
             }
@@ -1191,6 +1396,949 @@
           },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The file can't be parsed any more; it was left untouched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "List events, by start (all-day first on the same day).",
+        "operationId": "listEvents",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "A project id, or `none` for events without a project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "description": "A section name, or `none` for events without a section.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Only events still going on or after this day.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Only events starting on or before this day.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "Time zone for dates and sorting (IANA name); default UTC.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Include"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–500; default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "u-int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Event"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Create one. Returns it with its `ETag`.",
+        "operationId": "createEvent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEvent"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/events/{id}": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Get one, with its body. `If-None-Match` answers 304 when unchanged.",
+        "operationId": "getEvent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An etag you have; 304 if unchanged.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the etag you sent"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "operationId": "deleteEvent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Moved to .trash/"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Change fields: absent = keep, `null` = clear. Send `If-Match`\nwith the etag you have to avoid overwriting others' edits.",
+        "operationId": "updateEvent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The file can't be parsed any more; it was left untouched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/notes": {
+      "get": {
+        "tags": [
+          "notes"
+        ],
+        "summary": "List notes.",
+        "operationId": "listNotes",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "A project id, or `none` for notes without a project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "description": "A section name, or `none` for notes without a section.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/NoteSort"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Include"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–500; default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "u-int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Note"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "notes"
+        ],
+        "summary": "Create one. Returns it with its `ETag`.",
+        "operationId": "createNote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateNote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/notes/{id}": {
+      "get": {
+        "tags": [
+          "notes"
+        ],
+        "summary": "Get one, with its body. `If-None-Match` answers 304 when unchanged.",
+        "operationId": "getNote",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An etag you have; 304 if unchanged.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the etag you sent"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "notes"
+        ],
+        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "operationId": "deleteNote",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Moved to .trash/"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "notes"
+        ],
+        "summary": "Change fields: absent = keep, `null` = clear. Send `If-Match`\nwith the etag you have to avoid overwriting others' edits.",
+        "operationId": "updateNote",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if the file changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Note"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The file can't be parsed any more; it was left untouched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
             "content": {
               "application/json": {
                 "schema": {
@@ -1212,12 +2360,13 @@
         "tags": [
           "search"
         ],
-        "summary": "`GET /api/v1/search?q=…`: full-text search over titles, bodies and tags.\nEvery word must match; the last one may be a prefix. Accents are ignored.",
+        "summary": "Full-text search over titles, bodies and tags, best matches first.\nAccents are ignored.",
         "operationId": "search",
         "parameters": [
           {
             "name": "q",
             "in": "query",
+            "description": "What to look for. Every word must match; the last may be a prefix.",
             "required": true,
             "schema": {
               "type": "string"
@@ -1270,7 +2419,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Best matches first",
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
@@ -1301,16 +2450,6 @@
                 }
               }
             }
-          },
-          "404": {
-            "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -1323,6 +2462,95 @@
   },
   "components": {
     "schemas": {
+      "AnyItem": {
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Project"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "project"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Task"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "task"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Event"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "event"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Note"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "note"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "description": "Any of the four, tagged with `kind`. Used where kinds are mixed (search)."
+      },
       "ChangePassword": {
         "type": "object",
         "required": [
@@ -1338,31 +2566,345 @@
           }
         }
       },
-      "CreateItem": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ItemPatch"
-          },
-          {
-            "type": "object",
-            "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "$ref": "#/components/schemas/Kind"
-              },
-              "space_id": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "Defaults to the project's space, else your personal space."
-              }
-            }
-          }
+      "CreateEvent": {
+        "type": "object",
+        "required": [
+          "title"
         ],
-        "description": "Request body of `POST /items`: `kind`, optionally `space_id`, and any item\nfields. `title` is required; events also need `start`."
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to the project's space, else your personal space."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "Required when creating."
+              }
+            ]
+          },
+          "end": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When"
+              }
+            ]
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Your own properties."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateNote": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to the project's space, else your personal space."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Your own properties."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateProject": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to the project's space, else your personal space."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Nest inside this project; `null` moves it to the top level."
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`#RRGGBB`."
+          },
+          "sections": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Section names, in display order."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Your own properties."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateTask": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to the project's space, else your personal space."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`null` moves it out of its project (to the Inbox)."
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Makes it a subtask. Without `project_id`, it joins the parent's project."
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Status",
+                "description": "Setting `done` or `cancelled` stamps `completed`; `todo` clears it."
+              }
+            ]
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Priority"
+              }
+            ]
+          },
+          "due": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "Deadline."
+              }
+            ]
+          },
+          "scheduled": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "When you plan to do it."
+              }
+            ]
+          },
+          "completed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When"
+              }
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Your own properties."
+          }
+        },
+        "additionalProperties": false
       },
       "CreateUser": {
         "type": "object",
@@ -1382,32 +2924,6 @@
               "string",
               "null"
             ]
-          }
-        }
-      },
-      "DayView": {
-        "type": "object",
-        "required": [
-          "date",
-          "tasks",
-          "events"
-        ],
-        "properties": {
-          "date": {
-            "type": "string",
-            "format": "date"
-          },
-          "tasks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemView"
-            }
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemView"
-            }
           }
         }
       },
@@ -1499,38 +3015,35 @@
           }
         }
       },
-      "Item": {
+      "Event": {
         "type": "object",
-        "description": "An item as the API shows it. Derived from a vault file.",
+        "description": "Something that happens at a time.",
         "required": [
           "id",
-          "kind",
-          "title",
-          "space",
+          "space_id",
           "path",
-          "sections",
+          "title",
+          "start",
           "tags",
           "extra",
-          "updated_at"
+          "updated_at",
+          "etag"
         ],
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid"
           },
-          "kind": {
-            "$ref": "#/components/schemas/Kind"
-          },
-          "title": {
-            "type": "string"
-          },
-          "space": {
+          "space_id": {
             "type": "string",
-            "description": "Space folder."
+            "description": "The space it lives in (see `GET /me`)."
           },
           "path": {
             "type": "string",
-            "description": "File path relative to the vault root."
+            "description": "Its Markdown file, relative to the vault root."
+          },
+          "title": {
+            "type": "string"
           },
           "project_id": {
             "type": [
@@ -1539,73 +3052,15 @@
             ],
             "format": "uuid"
           },
-          "parent_id": {
+          "section": {
             "type": [
               "string",
               "null"
-            ],
-            "format": "uuid"
-          },
-          "status": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/Status",
-                "description": "Tasks only; `todo` when the file doesn't say."
-              }
-            ]
-          },
-          "priority": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/Priority"
-              }
-            ]
-          },
-          "due": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/When"
-              }
-            ]
-          },
-          "scheduled": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/When"
-              }
-            ]
-          },
-          "completed": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/When"
-              }
             ]
           },
           "start": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/When"
-              }
-            ]
+            "$ref": "#/components/schemas/When",
+            "description": "A date for all-day events, else a time."
           },
           "end": {
             "oneOf": [
@@ -1613,7 +3068,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/When"
+                "$ref": "#/components/schemas/When",
+                "description": "Inclusive; missing means the same day as `start`."
               }
             ]
           },
@@ -1621,7 +3077,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "IANA zone, e.g. `Europe/Berlin`. Missing: floating local time."
           },
           "location": {
             "type": [
@@ -1633,26 +3090,8 @@
             "type": [
               "string",
               "null"
-            ]
-          },
-          "section": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "color": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sections": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Projects: the order of their sections."
+            ],
+            "description": "iCalendar RRULE."
           },
           "tags": {
             "type": "array",
@@ -1662,7 +3101,7 @@
           },
           "extra": {
             "type": "object",
-            "description": "Properties Pronto doesn't interpret."
+            "description": "Your own frontmatter properties, kept as-is."
           },
           "created": {
             "oneOf": [
@@ -1677,10 +3116,21 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "etag": {
+            "type": "string",
+            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
           }
         }
       },
-      "ItemPatch": {
+      "EventPatch": {
         "type": "object",
         "properties": {
           "title": {
@@ -1693,7 +3143,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Markdown; replaces the whole body."
           },
           "project_id": {
             "type": [
@@ -1702,61 +3153,10 @@
             ],
             "format": "uuid"
           },
-          "parent_id": {
+          "section": {
             "type": [
               "string",
               "null"
-            ],
-            "format": "uuid"
-          },
-          "status": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/Status"
-              }
-            ]
-          },
-          "priority": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/Priority"
-              }
-            ]
-          },
-          "due": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/When"
-              }
-            ]
-          },
-          "scheduled": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/When"
-              }
-            ]
-          },
-          "completed": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/When"
-              }
             ]
           },
           "start": {
@@ -1765,7 +3165,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/When"
+                "$ref": "#/components/schemas/When",
+                "description": "Required when creating."
               }
             ]
           },
@@ -1797,18 +3198,6 @@
               "null"
             ]
           },
-          "section": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "color": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "tags": {
             "type": [
               "array",
@@ -1818,59 +3207,15 @@
               "type": "string"
             }
           },
-          "sections": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "description": "Projects: section names, in display order."
-          },
           "extra": {
             "type": [
               "object",
               "null"
             ],
-            "description": "Your own properties. Merged key by key; `null` removes a key."
+            "description": "Merged key by key; `null` removes a key."
           }
         },
         "additionalProperties": false
-      },
-      "ItemView": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/Item"
-          },
-          {
-            "type": "object",
-            "required": [
-              "space_id"
-            ],
-            "properties": {
-              "space_id": {
-                "type": "string"
-              },
-              "body": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "Only in single-item responses; lists leave it out to stay small."
-              }
-            }
-          }
-        ]
-      },
-      "Kind": {
-        "type": "string",
-        "enum": [
-          "project",
-          "task",
-          "event",
-          "note"
-        ]
       },
       "LoginRequest": {
         "type": "object",
@@ -1912,6 +3257,632 @@
           }
         }
       },
+      "Note": {
+        "type": "object",
+        "description": "A document: meeting notes, references, anything to keep.",
+        "required": [
+          "id",
+          "space_id",
+          "path",
+          "title",
+          "tags",
+          "extra",
+          "updated_at",
+          "etag"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "space_id": {
+            "type": "string",
+            "description": "The space it lives in (see `GET /me`)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Its Markdown file, relative to the vault root."
+          },
+          "title": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": "object",
+            "description": "Your own frontmatter properties, kept as-is."
+          },
+          "created": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "etag": {
+            "type": "string",
+            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+          }
+        }
+      },
+      "NotePatch": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown; replaces the whole body."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Merged key by key; `null` removes a key."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Page_Event": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Something that happens at a time.",
+              "required": [
+                "id",
+                "space_id",
+                "path",
+                "title",
+                "start",
+                "tags",
+                "extra",
+                "updated_at",
+                "etag"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "space_id": {
+                  "type": "string",
+                  "description": "The space it lives in (see `GET /me`)."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Its Markdown file, relative to the vault root."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "section": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "start": {
+                  "$ref": "#/components/schemas/When",
+                  "description": "A date for all-day events, else a time."
+                },
+                "end": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When",
+                      "description": "Inclusive; missing means the same day as `start`."
+                    }
+                  ]
+                },
+                "timezone": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "IANA zone, e.g. `Europe/Berlin`. Missing: floating local time."
+                },
+                "location": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "repeat": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "iCalendar RRULE."
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "extra": {
+                  "type": "object",
+                  "description": "Your own frontmatter properties, kept as-is."
+                },
+                "created": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When"
+                    }
+                  ]
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "etag": {
+                  "type": "string",
+                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                },
+                "body": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to get the next page; `null` on the last page."
+          }
+        }
+      },
+      "Page_Note": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A document: meeting notes, references, anything to keep.",
+              "required": [
+                "id",
+                "space_id",
+                "path",
+                "title",
+                "tags",
+                "extra",
+                "updated_at",
+                "etag"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "space_id": {
+                  "type": "string",
+                  "description": "The space it lives in (see `GET /me`)."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Its Markdown file, relative to the vault root."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "section": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "extra": {
+                  "type": "object",
+                  "description": "Your own frontmatter properties, kept as-is."
+                },
+                "created": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When"
+                    }
+                  ]
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "etag": {
+                  "type": "string",
+                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                },
+                "body": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to get the next page; `null` on the last page."
+          }
+        }
+      },
+      "Page_Project": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A project: a folder in the vault. Its body is the project's overview.",
+              "required": [
+                "id",
+                "space_id",
+                "path",
+                "title",
+                "sections",
+                "tags",
+                "extra",
+                "updated_at",
+                "etag"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "space_id": {
+                  "type": "string",
+                  "description": "The space it lives in (see `GET /me`)."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Its Markdown file, relative to the vault root."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The project this one is nested in, if any."
+                },
+                "color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "sections": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Section names, in display order."
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "extra": {
+                  "type": "object",
+                  "description": "Your own frontmatter properties, kept as-is."
+                },
+                "created": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When"
+                    }
+                  ]
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "etag": {
+                  "type": "string",
+                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                },
+                "body": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to get the next page; `null` on the last page."
+          }
+        }
+      },
+      "Page_Task": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Something to do.",
+              "required": [
+                "id",
+                "space_id",
+                "path",
+                "title",
+                "status",
+                "tags",
+                "extra",
+                "updated_at",
+                "etag"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "space_id": {
+                  "type": "string",
+                  "description": "The space it lives in (see `GET /me`)."
+                },
+                "path": {
+                  "type": "string",
+                  "description": "Its Markdown file, relative to the vault root."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "parent_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The parent task, for subtasks."
+                },
+                "section": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "$ref": "#/components/schemas/Status"
+                },
+                "priority": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Priority"
+                    }
+                  ]
+                },
+                "due": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When",
+                      "description": "Deadline."
+                    }
+                  ]
+                },
+                "scheduled": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When",
+                      "description": "When you plan to do it. A task shows up on this day, else on `due`."
+                    }
+                  ]
+                },
+                "completed": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When",
+                      "description": "When it was done or cancelled."
+                    }
+                  ]
+                },
+                "repeat": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "extra": {
+                  "type": "object",
+                  "description": "Your own frontmatter properties, kept as-is."
+                },
+                "created": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When"
+                    }
+                  ]
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "etag": {
+                  "type": "string",
+                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                },
+                "body": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to get the next page; `null` on the last page."
+          }
+        }
+      },
       "Priority": {
         "type": "string",
         "enum": [
@@ -1921,83 +3892,167 @@
           "urgent"
         ]
       },
-      "ProjectView": {
+      "Project": {
         "type": "object",
+        "description": "A project: a folder in the vault. Its body is the project's overview.",
         "required": [
-          "project",
+          "id",
+          "space_id",
+          "path",
+          "title",
           "sections",
-          "notes",
-          "projects",
-          "completed"
+          "tags",
+          "extra",
+          "updated_at",
+          "etag"
         ],
         "properties": {
-          "project": {
-            "$ref": "#/components/schemas/ItemView",
-            "description": "Includes `body`: the project's overview doc."
+          "id": {
+            "type": "string",
+            "format": "uuid"
           },
-          "sections": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SectionView"
-            }
+          "space_id": {
+            "type": "string",
+            "description": "The space it lives in (see `GET /me`)."
           },
-          "notes": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemView"
-            }
+          "path": {
+            "type": "string",
+            "description": "Its Markdown file, relative to the vault root."
           },
-          "projects": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemView"
-            }
+          "title": {
+            "type": "string"
           },
-          "completed": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemView"
-            },
-            "description": "Only with `include_completed=true`."
-          }
-        }
-      },
-      "SearchHit": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ItemView"
-          },
-          {
-            "type": "object",
-            "required": [
-              "snippet"
+          "project_id": {
+            "type": [
+              "string",
+              "null"
             ],
-            "properties": {
-              "snippet": {
-                "type": "string",
-                "description": "Part of the body around the match; matches wrapped in `<mark>…</mark>`."
-              }
-            }
-          }
-        ]
-      },
-      "SectionView": {
-        "type": "object",
-        "required": [
-          "items"
-        ],
-        "properties": {
-          "name": {
+            "format": "uuid",
+            "description": "The project this one is nested in, if any."
+          },
+          "color": {
             "type": [
               "string",
               "null"
             ]
           },
-          "items": {
+          "sections": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ItemView"
+              "type": "string"
+            },
+            "description": "Section names, in display order."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
+          },
+          "extra": {
+            "type": "object",
+            "description": "Your own frontmatter properties, kept as-is."
+          },
+          "created": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "etag": {
+            "type": "string",
+            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+          }
+        }
+      },
+      "ProjectPatch": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown; replaces the whole body."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Nest inside this project; `null` moves it to the top level."
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`#RRGGBB`."
+          },
+          "sections": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Section names, in display order."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Merged key by key; `null` removes a key."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SearchHit": {
+        "type": "object",
+        "required": [
+          "item",
+          "snippet"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/AnyItem"
+          },
+          "snippet": {
+            "type": "string",
+            "description": "Part of the body around the match; matches wrapped in `<mark>…</mark>`."
           }
         }
       },
@@ -2121,77 +4176,263 @@
           "cancelled"
         ]
       },
-      "TodayView": {
+      "Task": {
         "type": "object",
+        "description": "Something to do.",
         "required": [
-          "date",
-          "timezone",
-          "overdue",
-          "tasks",
-          "events"
+          "id",
+          "space_id",
+          "path",
+          "title",
+          "status",
+          "tags",
+          "extra",
+          "updated_at",
+          "etag"
         ],
         "properties": {
-          "date": {
+          "id": {
             "type": "string",
-            "format": "date"
+            "format": "uuid"
           },
-          "timezone": {
+          "space_id": {
+            "type": "string",
+            "description": "The space it lives in (see `GET /me`)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Its Markdown file, relative to the vault root."
+          },
+          "title": {
             "type": "string"
           },
-          "overdue": {
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The parent task, for subtasks."
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/Status"
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Priority"
+              }
+            ]
+          },
+          "due": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "Deadline."
+              }
+            ]
+          },
+          "scheduled": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "When you plan to do it. A task shows up on this day, else on `due`."
+              }
+            ]
+          },
+          "completed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "When it was done or cancelled."
+              }
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+          },
+          "tags": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ItemView"
+              "type": "string"
             }
           },
-          "tasks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemView"
-            }
+          "extra": {
+            "type": "object",
+            "description": "Your own frontmatter properties, kept as-is."
           },
-          "events": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ItemView"
-            }
+          "created": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "etag": {
+            "type": "string",
+            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
           }
         }
       },
-      "UpcomingView": {
+      "TaskPatch": {
         "type": "object",
-        "required": [
-          "start",
-          "end",
-          "timezone",
-          "overdue",
-          "days"
-        ],
         "properties": {
-          "start": {
-            "type": "string",
-            "format": "date"
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
-          "end": {
-            "type": "string",
-            "format": "date"
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown; replaces the whole body."
           },
-          "timezone": {
-            "type": "string"
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`null` moves it out of its project (to the Inbox)."
           },
-          "overdue": {
-            "type": "array",
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Makes it a subtask. Without `project_id`, it joins the parent's project."
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Status",
+                "description": "Setting `done` or `cancelled` stamps `completed`; `todo` clears it."
+              }
+            ]
+          },
+          "priority": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Priority"
+              }
+            ]
+          },
+          "due": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "Deadline."
+              }
+            ]
+          },
+          "scheduled": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "When you plan to do it."
+              }
+            ]
+          },
+          "completed": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When"
+              }
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
-              "$ref": "#/components/schemas/ItemView"
+              "type": "string"
             }
           },
-          "days": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DayView"
-            }
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Merged key by key; `null` removes a key."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "User": {
         "type": "object",
@@ -2256,16 +4497,24 @@
       "description": "Server administration"
     },
     {
-      "name": "items",
-      "description": "Projects, tasks, events and notes"
+      "name": "projects",
+      "description": "Projects: folders with an overview doc, sections and settings"
     },
     {
-      "name": "views",
-      "description": "Inbox, Today, Upcoming, project pages"
+      "name": "tasks",
+      "description": "Tasks. Today and overdue: `status=todo&date_to=<today>`"
+    },
+    {
+      "name": "events",
+      "description": "Events. A day's agenda: `from=<day>&to=<day>`"
+    },
+    {
+      "name": "notes",
+      "description": "Notes: documents, alone or in a project"
     },
     {
       "name": "search",
-      "description": "Full-text search"
+      "description": "Full-text search across all kinds"
     }
   ]
 }
