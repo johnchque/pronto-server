@@ -18,6 +18,7 @@ http-body-util = "0.1"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "chrono"] }
 tower = { version = "0.5", features = ["util"] }
+deunicode = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

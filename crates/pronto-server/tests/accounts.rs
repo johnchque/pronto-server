@@ -1,79 +1,11 @@
 //! M1: accounts, devices and spaces, tested through the HTTP API.
 
-use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use http_body_util::BodyExt;
-use pronto_server::config::{Config, SignupMode};
-use serde_json::{Value, json};
-use tempfile::TempDir;
-use tower::ServiceExt;
+mod common;
 
-struct TestServer {
-    app: Router,
-    dir: TempDir,
-}
-
-struct Response {
-    status: StatusCode,
-    body: Value,
-}
-
-impl TestServer {
-    async fn start(signup: SignupMode) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        Self::start_in(dir, signup).await
-    }
-
-    async fn start_in(dir: TempDir, signup: SignupMode) -> Self {
-        let config = Config { data_dir: dir.path().to_path_buf(), bind: "127.0.0.1:0".parse().unwrap(), signup };
-        let app = pronto_server::build(config).await.unwrap();
-        Self { app, dir }
-    }
-
-    async fn request(&self, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Response {
-        let mut req = Request::builder().method(method).uri(path);
-        if let Some(t) = token {
-            req = req.header("authorization", format!("Bearer {t}"));
-        }
-        let req = match body {
-            Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())),
-            None => req.body(Body::empty()),
-        }
-        .unwrap();
-        let res = self.app.clone().oneshot(req).await.unwrap();
-        let status = res.status();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Response { status, body }
-    }
-
-    async fn get(&self, path: &str, token: &str) -> Response {
-        self.request("GET", path, Some(token), None).await
-    }
-
-    async fn post(&self, path: &str, token: Option<&str>, body: Value) -> Response {
-        self.request("POST", path, token, Some(body)).await
-    }
-
-    /// Sign up and return the token.
-    async fn signup(&self, username: &str) -> String {
-        let res = self
-            .post("/api/v1/auth/signup", None, json!({ "username": username, "password": "password123" }))
-            .await;
-        assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
-        res.body["token"].as_str().unwrap().to_owned()
-    }
-
-    async fn login(&self, username: &str, password: &str, device: &str) -> Response {
-        self.post(
-            "/api/v1/auth/login",
-            None,
-            json!({ "username": username, "password": password, "device_name": device }),
-        )
-        .await
-    }
-}
+use axum::http::StatusCode;
+use common::TestServer;
+use pronto_server::config::SignupMode;
+use serde_json::json;
 
 #[tokio::test]
 async fn first_signup_becomes_admin_and_closes_signup() {
@@ -139,7 +71,9 @@ async fn existing_vault_folder_is_adopted() {
 
     let s = TestServer::start_in(dir, SignupMode::Closed).await;
     s.signup("john").await;
-    assert_eq!(std::fs::read_to_string(&note).unwrap(), "# My ideas\n", "existing files untouched");
+    // The content is kept; only an `id` was added so the note can be tracked.
+    let text = std::fs::read_to_string(&note).unwrap();
+    assert!(text.starts_with("---\nid: ") && text.ends_with("\n---\n# My ideas\n"), "{text}");
 }
 
 #[tokio::test]

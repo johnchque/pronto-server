@@ -48,13 +48,29 @@ Errors look like `{"error": {"code": "…", "message": "…"}}`.
 | `DELETE /devices/{id}`      | user  | Log a device out                                    |
 | `GET /admin/users`          | admin | List users                                          |
 | `POST /admin/users`         | admin | `{username, password, display_name?}` create a user |
+| `GET /items`                | user  | List items; filters: `space_id`, `project_id` (or `none`), `kind`, `status` |
+| `POST /items`               | user  | Create: `{kind, title, space_id?, project_id?, …}`  |
+| `GET /items/{id}`           | user  | One item, with its Markdown `body`                  |
+| `PATCH /items/{id}`         | user  | Change fields; absent = keep, `null` = clear        |
+| `DELETE /items/{id}`        | user  | Move to the space's `.trash/`                       |
 
 A session is `{token, device, user}`. The token is shown only once.
+
+An **item** is a project, task, event or note. Fields follow
+[docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) (`parent` is `parent_id` in the
+API), plus `id`, `kind`, `title`, `space_id`, `project_id`, `path`, `extra`
+(your own properties) and `updated_at`. Dates are `2026-12-05`,
+`2026-12-05T09:00` (local) or `2026-12-05T09:00:00Z`. Setting a task's
+`status` to `done` stamps `completed`.
 
 ```sh
 curl -X POST localhost:8080/api/v1/auth/signup -H 'content-type: application/json' \
   -d '{"username": "john", "password": "a-long-password", "device_name": "laptop"}'
 curl localhost:8080/api/v1/me -H "Authorization: Bearer pronto_…"
+curl -X POST localhost:8080/api/v1/items -H "Authorization: Bearer pronto_…" \
+  -H 'content-type: application/json' \
+  -d '{"kind": "task", "title": "Book flights", "due": "2027-02-01"}'
+# → creates vault/john/Inbox/Book flights.md
 ```
 
 ## Develop

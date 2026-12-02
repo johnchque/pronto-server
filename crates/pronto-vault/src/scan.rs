@@ -138,8 +138,13 @@ fn walk(
         };
         match Document::parse(&text) {
             Ok(parsed) => {
-                let stem = &name[..name.len() - 3];
-                let title = parsed.document.title(stem).to_owned();
+                // A project without a `title` is named after its folder.
+                let fallback = if parsed.document.kind == Kind::Project {
+                    rel_dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())
+                } else {
+                    name[..name.len() - 3].to_owned()
+                };
+                let title = parsed.document.title(&fallback).to_owned();
                 found.push((rel, title, parsed.document, parsed.warnings));
             }
             Err(e) => errors.push(ScanError { path: rel, message: e.to_string() }),
@@ -184,15 +189,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write(root, "john/Inbox/Call dentist.md", "---\ntype: task\n---\n");
-        write(root, "john/Work/Work.md", "---\ntype: project\n---\nOverview");
-        write(root, "john/Work/Fix login bug.md", "---\ntype: task\n---\n");
-        write(root, "john/Work/Docs/Architecture.md", "# Architecture\n");
-        write(root, "john/Work/Website/Website.md", "---\ntype: project\n---\n");
-        write(root, "john/Work/Website/Launch.md", "---\ntype: event\nstart: 2027-01-10\n---\n");
+        write(root, "john/work/_project.md", "---\ntype: project\ntitle: Work\n---\nOverview");
+        write(root, "john/work/Fix login bug.md", "---\ntype: task\n---\n");
+        write(root, "john/work/Docs/Architecture.md", "# Architecture\n");
+        // Hand-made project without a title: named after its folder.
+        write(root, "john/work/Website/_project.md", "---\ntype: project\n---\n");
+        write(root, "john/work/Website/Launch.md", "---\ntype: event\nstart: 2027-01-10\n---\n");
+        // Folder-note style (`Home/Home.md`) works too.
         write(root, "shared/Home/Home.md", "---\ntype: project\n---\n");
         write(root, "shared/Home/Q1 plan.md", "---\ntitle: \"Q1: plan\"\n---\n");
         write(root, "john/.obsidian/workspace.md", "ignored");
-        write(root, "john/Work/diagram.png", "not markdown");
+        write(root, "john/work/diagram.png", "not markdown");
         write(root, "stray.md", "at the root");
 
         let report = scan(root).unwrap();
@@ -200,15 +207,19 @@ mod tests {
         assert_eq!(report.files.len(), 8);
 
         assert_eq!(file(&report, "john/Inbox/Call dentist.md").project_dir, None);
-        assert_eq!(file(&report, "john/Work/Work.md").project_dir, None);
-        let work = Some(PathBuf::from("john/Work"));
-        assert_eq!(file(&report, "john/Work/Fix login bug.md").project_dir, work);
-        assert_eq!(file(&report, "john/Work/Docs/Architecture.md").project_dir, work);
-        assert_eq!(file(&report, "john/Work/Website/Website.md").project_dir, work, "nested project's parent");
+        let work_file = file(&report, "john/work/_project.md");
+        assert_eq!((work_file.project_dir.as_ref(), work_file.title.as_str()), (None, "Work"));
+        let work = Some(PathBuf::from("john/work"));
+        assert_eq!(file(&report, "john/work/Fix login bug.md").project_dir, work);
+        assert_eq!(file(&report, "john/work/Docs/Architecture.md").project_dir, work);
+        let website = file(&report, "john/work/Website/_project.md");
+        assert_eq!(website.project_dir, work, "nested project's parent");
+        assert_eq!(website.title, "Website");
         assert_eq!(
-            file(&report, "john/Work/Website/Launch.md").project_dir,
-            Some(PathBuf::from("john/Work/Website"))
+            file(&report, "john/work/Website/Launch.md").project_dir,
+            Some(PathBuf::from("john/work/Website"))
         );
+        assert_eq!(file(&report, "shared/Home/Home.md").title, "Home");
         let q1 = file(&report, "shared/Home/Q1 plan.md");
         assert_eq!((q1.space.as_str(), q1.title.as_str()), ("shared", "Q1: plan"));
 

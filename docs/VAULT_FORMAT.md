@@ -12,13 +12,13 @@ vault/
   <space>/                       one folder per space
     Inbox/                       default home for items without a project
       Call dentist.md
-    Work/                        a project folder…
-      Work.md                    …because this file has `type: project`
+    work/                        a project folder…
+      _project.md                …because this file has `type: project`
       Fix login bug.md           task in project "Work"
       Sprint review.md           event in project "Work"
       Docs/Architecture.md       note in project "Work" (any depth)
-      Website/                   nested project
-        Website.md
+      website/                   nested project
+        _project.md
         Launch.md
     attachments/…                non-Markdown files are kept, not indexed
 ```
@@ -26,13 +26,23 @@ vault/
 Rules:
 
 - A **project** is defined by a Markdown file with `type: project`. Its folder
-  is the project folder. Pronto writes it as `<Folder>/<Folder>.md`
-  ("folder note"), but any filename works.
+  is the project folder. Its frontmatter holds the project's metadata (title,
+  color, tags, your own properties) and its body is the project's overview
+  doc. Pronto names this file `_project.md`, but any file name works (e.g. a
+  folder note `Home/Home.md`).
+- Pronto names a new project's folder with a **slug** of its title
+  (`Trip to Lisbon` → `trip-to-lisbon`, clashes → `trip-to-lisbon-2`). The
+  folder keeps that name when the project is renamed, so renames never move
+  files. Moving a project into another project moves its folder.
 - An item belongs to the **nearest ancestor project folder**. Outside any
   project folder → no project. Pronto puts new project-less items in `Inbox/`,
   but you may move files anywhere.
 - Folders and files starting with `.` (e.g. `.obsidian`, `.git`, `.trash`) are
   ignored.
+- Deleting through Pronto moves the file (or a project's whole folder) to
+  `<space>/.trash/`, like Obsidian does. Nothing is destroyed.
+- Pronto adds an `id` to files that have none (touching only that line). If
+  two files share an id, the oldest keeps it and the copy gets a new one.
 - File location carries meaning only through these rules. Moving a file
   between projects moves the item.
 
@@ -59,10 +69,13 @@ Bring the insurance card.
 
 ### Title
 
-The title is the **file name** without `.md`. Characters that can't be used in
-file names (`/ \ : * ? " < > | # ^ [ ]`) are replaced; when that changes the
-title, the real title is stored in a `title` property. Two items with the same
-title in one folder get `Title (2).md`.
+- **Projects:** the `title` property, which Pronto always writes. Without
+  one, the folder name.
+- **Tasks, events, notes:** the **file name** without `.md`. Renaming renames
+  the file. Characters that can't be used in file names
+  (`/ \ : * ? " < > | # ^ [ ]`) are replaced; when that changes the title, the
+  real title is stored in a `title` property. Two items with the same title in
+  one folder get `Title (2).md`.
 
 ### Properties
 
@@ -70,7 +83,7 @@ title in one folder get `Title (2).md`.
 |-------------|-----------------|-----------------------------------------------------------|
 | `id`        | all             | UUID (v7 when created by Pronto). Missing → assigned by the server and written back. |
 | `type`      | all             | `project` · `task` · `event` · `note`. Missing → `note`.  |
-| `title`     | all             | Only when the file name can't hold the title.             |
+| `title`     | all             | Always for projects; otherwise only when the file name can't hold the title. |
 | `status`    | task            | `todo` (default) · `done` · `cancelled`                   |
 | `priority`  | task            | `urgent` · `high` · `medium` · `low`. Missing → none.     |
 | `due`       | task            | deadline (date or datetime)                               |

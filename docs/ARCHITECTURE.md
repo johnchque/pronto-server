@@ -56,8 +56,10 @@ cleanly onto folders (you can sync just one space to a laptop with Syncthing).
 
 Everything is a Markdown file with frontmatter. See `VAULT_FORMAT.md`.
 
-- **project**: a folder that contains a `type: project` file. Its body is the
-  project's overview doc. Projects nest by nesting folders.
+- **project**: a folder that contains a `type: project` file (`_project.md`).
+  That file holds the project's metadata and its body is the overview doc.
+  Folders are named with a slug set once at creation, so renaming a project
+  never moves files. Projects nest by nesting folders.
 - **task**: something to do (status, due, scheduled, priority, repeat, subtasks).
 - **event**: something that happens at a time (start, end, location).
 - **note**: any other Markdown: docs, meeting notes, references. A file with no
@@ -122,7 +124,7 @@ Each milestone ends with something usable and tested.
 |---|-----------|-----------|
 | M0 | ✅ Foundation: vault format, scanner, server skeleton, Docker | `docker compose up` serves `/api/v1/server` |
 | M1 | ✅ Accounts: `pronto.db` + migrations, signup/login, per-device tokens, personal space on signup | Log in from two devices, revoke one |
-| M2 | Content API: index (`index.db`) rebuilt from the vault, CRUD for projects/tasks/events/notes, writes go to Markdown | Create a task with curl, see the `.md` file appear |
+| M2 | ✅ Content API: index (`index.db`) rebuilt from the vault, CRUD for projects/tasks/events/notes, writes go to Markdown | Create a task with curl, see the `.md` file appear |
 | M3 | Views + search: inbox, today, upcoming, per-project, FTS5 search, filters | "What's due this week?" is one request |
 | M4 | Developer experience: OpenAPI spec, CI (tests + image build), API integration tests | Kotlin/Swift clients generate from the spec |
 

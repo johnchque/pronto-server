@@ -61,12 +61,70 @@ macro_rules! keyword_enum {
                 f.write_str(self.as_str())
             }
         }
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(self.as_str())
+            }
+        }
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let s = String::deserialize(d)?;
+                s.parse().map_err(|()| {
+                    serde::de::Error::unknown_variant(&s, &[$($text),+])
+                })
+            }
+        }
     };
 }
 
 keyword_enum!(Kind { Project => "project", Task => "task", Event => "event", Note => "note" });
 keyword_enum!(Status { Todo => "todo", Done => "done", Cancelled => "cancelled" });
 keyword_enum!(Priority { Low => "low", Medium => "medium", High => "high", Urgent => "urgent" });
+
+/// The file Pronto writes to define a project. Any file with `type: project`
+/// works; this is just the name Pronto picks.
+pub const PROJECT_FILE: &str = "_project.md";
+
+/// Every property name Pronto interprets. Anything else is user data.
+pub const KNOWN_PROPERTIES: &[&str] = &[
+    "id", "type", "title", "status", "priority", "due", "scheduled", "start", "end", "timezone", "repeat",
+    "location", "section", "parent", "completed", "color", "tags", "created",
+];
+
+/// Set the `id` property in a file's text, touching nothing else: replaces an
+/// existing top-level `id:` line, or inserts one (adding frontmatter if the
+/// file has none). Used to give ids to files created outside Pronto without
+/// reformatting them.
+pub fn set_id(text: &str, id: Uuid) -> String {
+    let (bom, rest) = match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    };
+    let line = format!("id: {id}");
+    let (Some(yaml), _) = split_frontmatter(rest) else {
+        return format!("{bom}---\n{line}\n---\n{rest}");
+    };
+    // `yaml` is a slice of `rest`; find where it starts and ends.
+    let start = yaml.as_ptr() as usize - rest.as_ptr() as usize;
+    let end = start + yaml.len();
+    let newline = if rest.starts_with("---\r\n") { "\r\n" } else { "\n" };
+
+    let mut replaced = false;
+    let new_yaml: String = yaml
+        .split_inclusive('\n')
+        .map(|l| {
+            let key = l.split(':').next().unwrap_or("");
+            if !replaced && key == "id" {
+                replaced = true;
+                format!("{line}{newline}")
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    let new_yaml = if replaced { new_yaml } else { format!("{line}{newline}{new_yaml}") };
+    format!("{bom}{}{new_yaml}{}", &rest[..start], &rest[end..])
+}
 
 /// A parsed vault file. Field names match the frontmatter properties.
 ///
@@ -418,6 +476,28 @@ Bring the insurance card.
         assert_eq!(d.kind, Kind::Event);
         assert_eq!(d.start, Some("2026-12-24".parse().unwrap()));
         assert_eq!(d.body, "Party");
+    }
+
+    #[test]
+    fn set_id_touches_only_the_id_line() {
+        let id: Uuid = "0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d".parse().unwrap();
+        let line = format!("id: {id}");
+
+        let plain = "# Notes\n\nText.\n";
+        assert_eq!(set_id(plain, id), format!("---\n{line}\n---\n{plain}"));
+
+        let with_fm = "---\ntags: [a]   # my comment\nmood: great\n---\nBody\n";
+        assert_eq!(set_id(with_fm, id), format!("---\n{line}\ntags: [a]   # my comment\nmood: great\n---\nBody\n"));
+
+        let with_id = "---\ntype: task\nid: old-copy\n---\nBody\n";
+        assert_eq!(set_id(with_id, id), format!("---\ntype: task\n{line}\n---\nBody\n"));
+
+        let crlf = "---\r\ntype: task\r\n---\r\nBody";
+        assert_eq!(set_id(crlf, id), format!("---\r\n{line}\r\ntype: task\r\n---\r\nBody"));
+
+        for text in [plain, with_fm, with_id, crlf] {
+            assert_eq!(Document::parse(&set_id(text, id)).unwrap().document.id, Some(id));
+        }
     }
 
     #[test]

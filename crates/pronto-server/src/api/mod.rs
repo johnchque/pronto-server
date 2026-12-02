@@ -3,13 +3,15 @@
 mod account;
 mod admin;
 mod auth;
+mod items;
 mod server;
 
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::FromRequest;
+use axum::extract::{FromRequest, FromRequestParts};
 use axum::routing::{delete, get, post};
+use axum::extract::rejection::{PathRejection, QueryRejection};
 
 use crate::AppState;
 use crate::error::ApiError;
@@ -25,6 +27,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/devices", get(account::list_devices))
         .route("/devices/{id}", delete(account::revoke_device))
         .route("/admin/users", get(admin::list_users).post(admin::create_user))
+        .route("/items", get(items::list).post(items::create))
+        .route("/items/{id}", get(items::get).patch(items::update).delete(items::delete))
         .fallback(|| async { ApiError::not_found() });
 
     Router::new()
@@ -41,5 +45,29 @@ pub struct Json<T>(pub T);
 impl<T: serde::Serialize> axum::response::IntoResponse for Json<T> {
     fn into_response(self) -> axum::response::Response {
         axum::Json(self.0).into_response()
+    }
+}
+
+/// `axum::extract::Query` with our JSON error format.
+#[derive(FromRequestParts)]
+#[from_request(via(axum::extract::Query), rejection(ApiError))]
+pub struct Query<T>(pub T);
+
+/// `axum::extract::Path` with our JSON error format.
+#[derive(FromRequestParts)]
+#[from_request(via(axum::extract::Path), rejection(ApiError))]
+pub struct Path<T>(pub T);
+
+impl From<QueryRejection> for ApiError {
+    fn from(r: QueryRejection) -> Self {
+        ApiError::bad_request("invalid_query", r.body_text())
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(r: PathRejection) -> Self {
+        // e.g. `/items/not-a-uuid`: nothing can live there.
+        let _ = r;
+        ApiError::not_found()
     }
 }

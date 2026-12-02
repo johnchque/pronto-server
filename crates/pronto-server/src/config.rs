@@ -50,4 +50,8 @@ impl Config {
     pub fn accounts_db(&self) -> PathBuf {
         self.data_dir.join("pronto.db")
     }
+
+    pub fn index_db(&self) -> PathBuf {
+        self.data_dir.join("index.db")
+    }
 }
