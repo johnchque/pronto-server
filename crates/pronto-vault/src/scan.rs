@@ -164,10 +164,7 @@ fn is_markdown(name: &str) -> bool {
 }
 
 fn first_component(path: &Path) -> String {
-    path.components()
-        .next()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .unwrap_or_default()
+    path.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -215,10 +212,7 @@ mod tests {
         let website = file(&report, "john/work/Website/_project.md");
         assert_eq!(website.project_dir, work, "nested project's parent");
         assert_eq!(website.title, "Website");
-        assert_eq!(
-            file(&report, "john/work/Website/Launch.md").project_dir,
-            Some(PathBuf::from("john/work/Website"))
-        );
+        assert_eq!(file(&report, "john/work/Website/Launch.md").project_dir, Some(PathBuf::from("john/work/Website")));
         assert_eq!(file(&report, "shared/Home/Home.md").title, "Home");
         let q1 = file(&report, "shared/Home/Q1 plan.md");
         assert_eq!((q1.space.as_str(), q1.title.as_str()), ("shared", "Q1: plan"));

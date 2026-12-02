@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
@@ -94,9 +94,8 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
             .map(str::trim)
             .filter(|t| t.starts_with(TOKEN_PREFIX))
             .ok_or_else(ApiError::unauthorized)?;
-        let (user, device_id) = accounts::authenticate(&state.db, &token_hash(token))
-            .await?
-            .ok_or_else(ApiError::unauthorized)?;
+        let (user, device_id) =
+            accounts::authenticate(&state.db, &token_hash(token)).await?.ok_or_else(ApiError::unauthorized)?;
         Ok(AuthUser { user, device_id })
     }
 }

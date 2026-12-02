@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::auth;
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct User {
     pub id: String,
     pub username: String,
@@ -20,7 +20,7 @@ pub struct User {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Device {
     pub id: String,
     pub name: String,
@@ -28,7 +28,7 @@ pub struct Device {
     pub last_seen_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct SpaceAccess {
     pub id: String,
     pub name: String,
@@ -185,12 +185,10 @@ pub async fn authenticate(db: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<Op
 }
 
 pub async fn list_devices(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<Device>> {
-    sqlx::query_as(
-        "SELECT id, name, created_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY created_at",
-    )
-    .bind(user_id)
-    .fetch_all(db)
-    .await
+    sqlx::query_as("SELECT id, name, created_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY created_at")
+        .bind(user_id)
+        .fetch_all(db)
+        .await
 }
 
 /// Revoke one of the user's devices. `false` if it doesn't exist or isn't theirs.

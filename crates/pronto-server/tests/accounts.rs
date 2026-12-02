@@ -159,7 +159,11 @@ async fn changing_password_logs_out_other_devices() {
     let phone = s.login("john", "password123", "Pixel").await.body["token"].as_str().unwrap().to_owned();
 
     let wrong = s
-        .post("/api/v1/me/password", Some(&mac), json!({ "current_password": "nope", "new_password": "new-password-1" }))
+        .post(
+            "/api/v1/me/password",
+            Some(&mac),
+            json!({ "current_password": "nope", "new_password": "new-password-1" }),
+        )
         .await;
     assert_eq!(wrong.status, StatusCode::FORBIDDEN);
 

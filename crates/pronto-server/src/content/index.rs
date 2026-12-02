@@ -132,10 +132,7 @@ impl Index {
     }
 
     pub async fn body(&self, id: Uuid) -> sqlx::Result<Option<String>> {
-        sqlx::query_scalar("SELECT body FROM items WHERE id = ?")
-            .bind(id.to_string())
-            .fetch_optional(&self.pool)
-            .await
+        sqlx::query_scalar("SELECT body FROM items WHERE id = ?").bind(id.to_string()).fetch_optional(&self.pool).await
     }
 
     pub async fn list(&self, filter: &Filter) -> sqlx::Result<Vec<Item>> {
@@ -165,9 +162,7 @@ impl Index {
         // Title matches count most, then tags, then body.
         q.push(" ORDER BY bm25(items_fts, 10.0, 1.0, 5.0) LIMIT ").push_bind(limit);
         let rows: Vec<HitRow> = q.build_query_as().fetch_all(&self.pool).await?;
-        rows.into_iter()
-            .map(|r| Ok(Hit { snippet: r.snippet, item: r.row.into_item()? }))
-            .collect()
+        rows.into_iter().map(|r| Ok(Hit { snippet: r.snippet, item: r.row.into_item()? })).collect()
     }
 
     /// Ids of the direct subtasks of `id`.
@@ -214,11 +209,13 @@ impl Index {
 
     /// A folder was renamed or moved: rewrite the paths of everything in it.
     pub async fn move_dir(&self, from: &str, to: &str) -> sqlx::Result<()> {
-        sqlx::query("UPDATE items SET path = ?2 || substr(path, length(?1) + 1) WHERE substr(path, 1, length(?1)) = ?1")
-            .bind(format!("{from}/"))
-            .bind(format!("{to}/"))
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE items SET path = ?2 || substr(path, length(?1) + 1) WHERE substr(path, 1, length(?1)) = ?1",
+        )
+        .bind(format!("{from}/"))
+        .bind(format!("{to}/"))
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }

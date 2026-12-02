@@ -10,7 +10,7 @@ name = "pronto"
 path = "src/main.rs"
 
 [dependencies]
-pronto-vault.workspace = true
+pronto-vault = { workspace = true, features = ["openapi"] }
 anyhow.workspace = true
 argon2.workspace = true
 axum.workspace = true
@@ -27,6 +27,8 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

@@ -5,11 +5,11 @@ use serde::Serialize;
 
 use super::Json;
 use crate::AppState;
+use crate::accounts;
 use crate::config::SignupMode;
 use crate::error::ApiResult;
-use crate::accounts;
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct ServerInfo {
     name: &'static str,
     version: &'static str,
@@ -22,6 +22,7 @@ pub struct ServerInfo {
 
 /// `GET /api/v1/server` (public). Lets a client confirm it's talking to a
 /// Pronto server and decide what to show before login.
+#[utoipa::path(get, path = "/server", tag = "server", operation_id = "getServerInfo", responses((status = 200, body = ServerInfo)))]
 pub async fn info(State(state): State<Arc<AppState>>) -> ApiResult<Json<ServerInfo>> {
     Ok(Json(ServerInfo {
         name: "pronto",

@@ -6,14 +6,15 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
+use super::ErrorBody;
 use super::Json;
+use crate::AppState;
 use crate::accounts::{self, CreateUserError, Device, NewUser, User};
 use crate::auth::{self as authn, AuthUser};
 use crate::config::SignupMode;
 use crate::error::{ApiError, ApiResult};
-use crate::AppState;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct SignupRequest {
     username: String,
     password: String,
@@ -21,7 +22,7 @@ pub struct SignupRequest {
     device_name: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
     username: String,
     password: String,
@@ -29,7 +30,7 @@ pub struct LoginRequest {
 }
 
 /// Returned by signup and login. The token is only ever shown here.
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct Session {
     token: String,
     device: Device,
@@ -40,6 +41,7 @@ const DEFAULT_DEVICE_NAME: &str = "Unnamed device";
 
 /// `POST /api/v1/auth/signup`. With `PRONTO_SIGNUP=closed` (default) only
 /// works while the server has no users; that first user becomes admin.
+#[utoipa::path(post, path = "/auth/signup", tag = "auth", operation_id = "signup", request_body = SignupRequest, responses((status = 201, description = "Account created and logged in", body = Session), (status = 400, description = "Invalid request", body = ErrorBody), (status = 403, description = "Not allowed", body = ErrorBody), (status = 409, description = "Conflict", body = ErrorBody)))]
 pub async fn signup(
     State(state): State<Arc<AppState>>,
     Json(req): Json<SignupRequest>,
@@ -70,6 +72,7 @@ pub async fn signup(
 }
 
 /// `POST /api/v1/auth/login`
+#[utoipa::path(post, path = "/auth/login", tag = "auth", operation_id = "login", request_body = LoginRequest, responses((status = 200, body = Session), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Wrong username or password", body = ErrorBody), (status = 429, description = "Too many failed attempts; see Retry-After", body = ErrorBody)))]
 pub async fn login(State(state): State<Arc<AppState>>, Json(req): Json<LoginRequest>) -> ApiResult<Json<Session>> {
     // Normalize for lookup, but don't reveal validation rules on login.
     let username = req.username.trim().to_lowercase();
@@ -89,6 +92,7 @@ pub async fn login(State(state): State<Arc<AppState>>, Json(req): Json<LoginRequ
 }
 
 /// `POST /api/v1/auth/logout`: revokes the token used for this request.
+#[utoipa::path(post, path = "/auth/logout", tag = "auth", operation_id = "logout", security(("token" = [])), responses((status = 204, description = "Token revoked"), (status = 401, description = "Missing or invalid token", body = ErrorBody)))]
 pub async fn logout(State(state): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<StatusCode> {
     accounts::delete_device(&state.db, &auth.user.id, &auth.device_id).await?;
     Ok(StatusCode::NO_CONTENT)

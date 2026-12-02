@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use pronto_vault::{Kind, Priority, Status};
 
+use super::ErrorBody;
 use super::{Json, Path, Query};
 use crate::AppState;
 use crate::accounts::{self, SpaceAccess};
@@ -22,7 +23,7 @@ use crate::content::patch::ItemPatch;
 use crate::content::{ContentError, Item};
 use crate::error::{ApiError, ApiResult};
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct ItemView {
     #[serde(flatten)]
     item: Item,
@@ -32,7 +33,20 @@ pub struct ItemView {
     body: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// Request body of `POST /items`: `kind`, optionally `space_id`, and any item
+/// fields. `title` is required; events also need `start`.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[allow(dead_code)] // Documents the body; parsed field by field in `create`.
+pub struct CreateItem {
+    kind: Kind,
+    /// Defaults to the project's space, else your personal space.
+    space_id: Option<String>,
+    #[serde(flatten)]
+    fields: ItemPatch,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListQuery {
     space_id: Option<String>,
     /// A project id, or `none` for items without a project.
@@ -46,6 +60,7 @@ pub struct ListQuery {
 }
 
 /// `GET /api/v1/items`
+#[utoipa::path(get, path = "/items", tag = "items", operation_id = "listItems", security(("token" = [])), params(ListQuery), responses((status = 200, description = "Items, without bodies", body = Vec<ItemView>), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn list(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -55,9 +70,10 @@ pub async fn list(
     let project = match q.project_id.as_deref() {
         None => None,
         Some("none") => Some(None),
-        Some(id) => Some(Some(id.parse::<Uuid>().map_err(|_| {
-            ApiError::bad_request("invalid_query", "`project_id` must be a project id or `none`.")
-        })?)),
+        Some(id) => Some(Some(
+            id.parse::<Uuid>()
+                .map_err(|_| ApiError::bad_request("invalid_query", "`project_id` must be a project id or `none`."))?,
+        )),
     };
     let tag = q.tag.map(|t| t.trim().trim_start_matches('#').to_owned());
     let filter = Filter {
@@ -74,6 +90,7 @@ pub async fn list(
 }
 
 /// `GET /api/v1/items/{id}`: includes the body.
+#[utoipa::path(get, path = "/items/{id}", tag = "items", operation_id = "getItem", security(("token" = [])), params(("id" = Uuid, Path)), responses((status = 200, body = ItemView), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn get(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -88,13 +105,16 @@ pub async fn get(
 ///
 /// Without `space_id`, the item goes to the project's space, or else to
 /// your personal space.
+#[utoipa::path(post, path = "/items", tag = "items", operation_id = "createItem", security(("token" = [])), request_body = CreateItem, responses((status = 201, body = ItemView), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn create(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Json(mut body): Json<Map<String, Value>>,
 ) -> ApiResult<(StatusCode, Json<ItemView>)> {
     let kind: Kind = match body.remove("kind") {
-        Some(v) => serde_json::from_value(v).map_err(|e| ApiError::bad_request("invalid_body", format!("kind: {e}")))?,
+        Some(v) => {
+            serde_json::from_value(v).map_err(|e| ApiError::bad_request("invalid_body", format!("kind: {e}")))?
+        }
         None => return Err(ApiError::bad_request("invalid_body", "`kind` is required: project, task, event or note.")),
     };
     let space_id = match body.remove("space_id") {
@@ -126,6 +146,7 @@ pub async fn create(
 }
 
 /// `PATCH /api/v1/items/{id}`: absent fields are kept, `null` clears.
+#[utoipa::path(patch, path = "/items/{id}", tag = "items", operation_id = "updateItem", security(("token" = [])), params(("id" = Uuid, Path)), request_body = ItemPatch, responses((status = 200, body = ItemView), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody), (status = 409, description = "The file can't be parsed any more; it was left untouched", body = ErrorBody)))]
 pub async fn update(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -139,11 +160,8 @@ pub async fn update(
 
 /// `DELETE /api/v1/items/{id}`: moves the file (or a project's folder, with
 /// everything in it) to the space's `.trash/`.
-pub async fn delete(
-    State(state): State<Arc<AppState>>,
-    auth: AuthUser,
-    Path(id): Path<Uuid>,
-) -> ApiResult<StatusCode> {
+#[utoipa::path(delete, path = "/items/{id}", tag = "items", operation_id = "deleteItem", security(("token" = [])), params(("id" = Uuid, Path)), responses((status = 204, description = "Moved to the space's .trash/"), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
+pub async fn delete(State(state): State<Arc<AppState>>, auth: AuthUser, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
     accessible(&state, &auth, id).await?;
     state.content.delete(id).await?;
     Ok(StatusCode::NO_CONTENT)

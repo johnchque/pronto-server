@@ -191,8 +191,7 @@ pub fn project_page(
     let sections = names
         .into_iter()
         .map(|name| {
-            let items: Vec<Item> =
-                open.iter().chain(&events).filter(|i| i.section == name).cloned().collect();
+            let items: Vec<Item> = open.iter().chain(&events).filter(|i| i.section == name).cloned().collect();
             Section { name, items }
         })
         .filter(|s| s.name.is_some() || !s.items.is_empty())

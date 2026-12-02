@@ -66,6 +66,21 @@ macro_rules! keyword_enum {
                 s.serialize_str(self.as_str())
             }
         }
+        #[cfg(feature = "openapi")]
+        impl utoipa::PartialSchema for $ty {
+            fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+                utoipa::openapi::schema::ObjectBuilder::new()
+                    .schema_type(utoipa::openapi::schema::Type::String)
+                    .enum_values(Some([$($text),+]))
+                    .into()
+            }
+        }
+        #[cfg(feature = "openapi")]
+        impl utoipa::ToSchema for $ty {
+            fn name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed(stringify!($ty))
+            }
+        }
         impl<'de> serde::Deserialize<'de> for $ty {
             fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 let s = String::deserialize(d)?;
@@ -87,8 +102,25 @@ pub const PROJECT_FILE: &str = "_project.md";
 
 /// Every property name Pronto interprets. Anything else is user data.
 pub const KNOWN_PROPERTIES: &[&str] = &[
-    "id", "type", "title", "status", "priority", "due", "scheduled", "start", "end", "timezone", "repeat",
-    "location", "section", "sections", "parent", "completed", "color", "tags", "created",
+    "id",
+    "type",
+    "title",
+    "status",
+    "priority",
+    "due",
+    "scheduled",
+    "start",
+    "end",
+    "timezone",
+    "repeat",
+    "location",
+    "section",
+    "sections",
+    "parent",
+    "completed",
+    "color",
+    "tags",
+    "created",
 ];
 
 /// Set the `id` property in a file's text, touching nothing else: replaces an
@@ -189,12 +221,7 @@ pub enum ParseError {
 impl Document {
     /// A new item of `kind` with a fresh UUIDv7 and `created` set to now.
     pub fn new(kind: Kind) -> Self {
-        Self {
-            id: Some(Uuid::now_v7()),
-            kind,
-            created: Some(When::now()),
-            ..Self::default()
-        }
+        Self { id: Some(Uuid::now_v7()), kind, created: Some(When::now()), ..Self::default() }
     }
 
     /// Task status, defaulting to `todo` when the property is absent.
@@ -388,9 +415,7 @@ fn scalar_to_string(value: &Value) -> Option<String> {
 }
 
 fn describe(value: &Value) -> String {
-    scalar_to_string(value)
-        .map(|s| format!("{s:?}"))
-        .unwrap_or_else(|| "(not a single value)".into())
+    scalar_to_string(value).map(|s| format!("{s:?}")).unwrap_or_else(|| "(not a single value)".into())
 }
 
 #[cfg(test)]

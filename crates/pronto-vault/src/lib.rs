@@ -17,6 +17,8 @@ pub mod scan;
 pub mod title;
 pub mod when;
 
-pub use document::{Document, KNOWN_PROPERTIES, Kind, PROJECT_FILE, ParseError, Parsed, Priority, Status, Warning, set_id};
+pub use document::{
+    Document, KNOWN_PROPERTIES, Kind, PROJECT_FILE, ParseError, Parsed, Priority, Status, Warning, set_id,
+};
 pub use scan::{ScanReport, ScannedFile, scan};
 pub use when::When;

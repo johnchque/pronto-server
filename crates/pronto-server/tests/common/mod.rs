@@ -78,9 +78,8 @@ impl TestServer {
 
     /// Sign up and return the token.
     pub async fn signup(&self, username: &str) -> String {
-        let res = self
-            .post("/api/v1/auth/signup", None, json!({ "username": username, "password": "password123" }))
-            .await;
+        let res =
+            self.post("/api/v1/auth/signup", None, json!({ "username": username, "password": "password123" })).await;
         assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
         res.body["token"].as_str().unwrap().to_owned()
     }
@@ -94,4 +93,3 @@ impl TestServer {
         .await
     }
 }
-

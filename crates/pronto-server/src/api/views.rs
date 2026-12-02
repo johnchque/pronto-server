@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use pronto_vault::{Kind, Status};
 
+use super::ErrorBody;
 use super::items::{ItemView, scoped_spaces, view, views};
 use super::{Json, Path, Query};
 use crate::AppState;
@@ -28,12 +29,16 @@ fn parse_tz(tz: Option<&str>) -> ApiResult<Tz> {
     match tz {
         None => Ok(chrono_tz::UTC),
         Some(name) => name.parse().map_err(|_| {
-            ApiError::bad_request("invalid_timezone", format!("Unknown time zone {name:?}; use a name like Europe/Berlin."))
+            ApiError::bad_request(
+                "invalid_timezone",
+                format!("Unknown time zone {name:?}; use a name like Europe/Berlin."),
+            )
         }),
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct DayQuery {
     space_id: Option<String>,
     tz: Option<String>,
@@ -41,7 +46,7 @@ pub struct DayQuery {
     date: Option<NaiveDate>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct TodayView {
     date: NaiveDate,
     timezone: String,
@@ -52,6 +57,7 @@ pub struct TodayView {
 
 /// `GET /api/v1/views/today`: open tasks dated today, overdue tasks, and
 /// today's events.
+#[utoipa::path(get, path = "/views/today", tag = "views", operation_id = "getToday", security(("token" = [])), params(DayQuery), responses((status = 200, body = TodayView), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn today(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -72,7 +78,8 @@ pub async fn today(
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct UpcomingQuery {
     space_id: Option<String>,
     tz: Option<String>,
@@ -82,14 +89,14 @@ pub struct UpcomingQuery {
     days: Option<u32>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct DayView {
     date: NaiveDate,
     tasks: Vec<ItemView>,
     events: Vec<ItemView>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct UpcomingView {
     start: NaiveDate,
     end: NaiveDate,
@@ -99,6 +106,7 @@ pub struct UpcomingView {
 }
 
 /// `GET /api/v1/views/upcoming`: day by day, e.g. "what's on this week".
+#[utoipa::path(get, path = "/views/upcoming", tag = "views", operation_id = "getUpcoming", security(("token" = [])), params(UpcomingQuery), responses((status = 200, body = UpcomingView), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn upcoming(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -126,13 +134,15 @@ pub async fn upcoming(
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct InboxQuery {
     space_id: Option<String>,
     tz: Option<String>,
 }
 
 /// `GET /api/v1/views/inbox`: open tasks that aren't in any project.
+#[utoipa::path(get, path = "/views/inbox", tag = "views", operation_id = "getInbox", security(("token" = [])), params(InboxQuery), responses((status = 200, body = Vec<ItemView>), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn inbox(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -145,20 +155,21 @@ pub async fn inbox(
     Ok(Json(views(v::inbox(items, tz), &spaces)))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ProjectQuery {
     tz: Option<String>,
     #[serde(default)]
     include_completed: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct SectionView {
     name: Option<String>,
     items: Vec<ItemView>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct ProjectView {
     /// Includes `body`: the project's overview doc.
     project: ItemView,
@@ -170,6 +181,7 @@ pub struct ProjectView {
 }
 
 /// `GET /api/v1/views/projects/{id}`: a project's page.
+#[utoipa::path(get, path = "/views/projects/{id}", tag = "views", operation_id = "getProjectPage", security(("token" = [])), params(("id" = Uuid, Path), ProjectQuery), responses((status = 200, body = ProjectView), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn project(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -201,7 +213,8 @@ pub async fn project(
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SearchQuery {
     q: String,
     space_id: Option<String>,
@@ -212,7 +225,7 @@ pub struct SearchQuery {
     limit: Option<u32>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct SearchHit {
     #[serde(flatten)]
     item: ItemView,
@@ -222,6 +235,7 @@ pub struct SearchHit {
 
 /// `GET /api/v1/search?q=…`: full-text search over titles, bodies and tags.
 /// Every word must match; the last one may be a prefix. Accents are ignored.
+#[utoipa::path(get, path = "/search", tag = "search", operation_id = "search", security(("token" = [])), params(SearchQuery), responses((status = 200, description = "Best matches first", body = Vec<SearchHit>), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 404, description = "Not found", body = ErrorBody)))]
 pub async fn search(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,

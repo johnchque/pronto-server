@@ -57,7 +57,8 @@ async fn task_without_project_goes_to_inbox() {
 #[tokio::test]
 async fn projects_are_slug_folders_with_a_project_file() {
     let (s, t) = server_with_user().await;
-    let work = create(&s, &t, json!({ "kind": "project", "title": "Work", "color": "#E44232", "body": "Overview." })).await;
+    let work =
+        create(&s, &t, json!({ "kind": "project", "title": "Work", "color": "#E44232", "body": "Overview." })).await;
     assert_eq!(work["path"], "john/work/_project.md");
     assert_eq!(work["title"], "Work");
     let file = s.read("john/work/_project.md");
@@ -67,7 +68,8 @@ async fn projects_are_slug_folders_with_a_project_file() {
     let pid = id(&work);
     let task = create(&s, &t, json!({ "kind": "task", "title": "Fix login bug", "project_id": pid })).await;
     let event = create(&s, &t, json!({ "kind": "event", "title": "Sprint review", "project_id": pid, "start": "2026-12-10T14:00", "end": "2026-12-10T15:00", "location": "Room 2" })).await;
-    let note = create(&s, &t, json!({ "kind": "note", "title": "Architecture", "project_id": pid, "body": "# Arch\n" })).await;
+    let note =
+        create(&s, &t, json!({ "kind": "note", "title": "Architecture", "project_id": pid, "body": "# Arch\n" })).await;
     let site = create(&s, &t, json!({ "kind": "project", "title": "Website", "project_id": pid })).await;
 
     assert_eq!(task["path"], "john/work/Fix login bug.md");
@@ -238,11 +240,13 @@ async fn other_users_items_are_invisible() {
     assert_eq!(s.delete(&item_url(&secret), &ana).await.status, StatusCode::NOT_FOUND);
     assert!(s.get("/api/v1/items", &ana).await.body.as_array().unwrap().is_empty());
 
-    let res = s.post("/api/v1/items", Some(&ana), json!({ "kind": "task", "title": "x", "project_id": id(&secret) })).await;
+    let res =
+        s.post("/api/v1/items", Some(&ana), json!({ "kind": "task", "title": "x", "project_id": id(&secret) })).await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
     let me = s.get("/api/v1/me", &john).await.body;
     let john_space = me["spaces"][0]["id"].as_str().unwrap();
-    let res = s.post("/api/v1/items", Some(&ana), json!({ "kind": "task", "title": "x", "space_id": john_space })).await;
+    let res =
+        s.post("/api/v1/items", Some(&ana), json!({ "kind": "task", "title": "x", "space_id": john_space })).await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 }
 
@@ -279,7 +283,11 @@ async fn existing_files_are_indexed_and_given_ids() {
     let vault = dir.path().join("vault/john");
     std::fs::create_dir_all(vault.join("Garden")).unwrap();
     std::fs::write(vault.join("Garden/Garden.md"), "---\ntype: project\n---\n").unwrap();
-    std::fs::write(vault.join("Garden/Plant tulips.md"), "---\ntype: task\ndue: 2026-10-01\nmood: hopeful\n---\nRed ones.\n").unwrap();
+    std::fs::write(
+        vault.join("Garden/Plant tulips.md"),
+        "---\ntype: task\ndue: 2026-10-01\nmood: hopeful\n---\nRed ones.\n",
+    )
+    .unwrap();
     std::fs::write(vault.join("Garden/Plant tulips copy.md"), "---\ntype: task\n---\n").unwrap();
     std::fs::write(vault.join("Loose thought.md"), "Just text.\n").unwrap();
 
@@ -328,7 +336,7 @@ async fn edits_made_outside_pronto_survive_an_update() {
 
     // Someone edits the file in Obsidian: adds a property and changes the body.
     let path = "john/Inbox/Write report.md";
-    let edited = s.read(path).replace("---\n", "---\n").replacen("type: task\n", "type: task\nreviewer: ana\n", 1) + "Draft in Docs.\n";
+    let edited = s.read(path).replacen("type: task\n", "type: task\nreviewer: ana\n", 1) + "Draft in Docs.\n";
     std::fs::write(s.vault(path), &edited).unwrap();
 
     let updated = s.patch(&item_url(&task), &t, json!({ "priority": "urgent" })).await;

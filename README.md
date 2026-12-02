@@ -83,11 +83,39 @@ curl -X POST localhost:8080/api/v1/items -H "Authorization: Bearer pronto_…" \
 # → creates vault/john/Inbox/Book flights.md
 ```
 
+## OpenAPI spec and generated clients
+
+The API is described by an OpenAPI 3.1 spec generated from the code:
+
+- served by every server at `GET /api/v1/openapi.json`
+- checked in at [docs/openapi.json](docs/openapi.json) (a test fails if it's
+  stale; refresh with `UPDATE_OPENAPI=1 cargo test --test openapi`)
+- printed by `pronto openapi`
+
+Generate a client for the native apps from `docs/openapi.json`:
+
+```sh
+# Android (Kotlin + kotlinx.serialization), with openapi-generator (needs Java)
+npx @openapitools/openapi-generator-cli generate -i docs/openapi.json -g kotlin \
+  -o out/kotlin --additional-properties=serializationLibrary=kotlinx_serialization,packageName=app.pronto.api
+
+# macOS (Swift): Apple's swift-openapi-generator as a SwiftPM build plugin.
+# In the app package, add docs/openapi.json plus an
+# openapi-generator-config.yaml with `generate: [types, client]`.
+```
+
+The base URL is the server's address (e.g. `https://pronto.example.eu`); paths
+already include `/api/v1`. Protected operations use bearer auth (`token`).
+
 ## Develop
 
 ```sh
-cargo test
+cargo test                                         # everything, incl. API tests
+cargo fmt --all && cargo clippy --all-targets -- -D warnings
 ```
+
+CI (`.github/workflows/ci.yml`) runs format, clippy and tests, then builds the
+Docker image and smoke-tests it.
 
 | Crate                  | What it does                                         |
 |------------------------|------------------------------------------------------|

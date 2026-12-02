@@ -12,6 +12,11 @@ serde.workspace = true
 serde_yaml.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+utoipa = { workspace = true, optional = true }
+
+[features]
+# OpenAPI schemas for the vault's types (used by the server's API spec).
+openapi = ["dep:utoipa"]
 
 [dev-dependencies]
 tempfile.workspace = true

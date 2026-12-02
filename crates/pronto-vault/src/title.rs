@@ -17,10 +17,8 @@ const MAX_STEM_BYTES: usize = 200;
 
 /// The file stem (name without `.md`) to use for `title`.
 pub fn file_stem(title: &str) -> String {
-    let replaced: String = title
-        .chars()
-        .map(|c| if FORBIDDEN.contains(&c) || c.is_control() { ' ' } else { c })
-        .collect();
+    let replaced: String =
+        title.chars().map(|c| if FORBIDDEN.contains(&c) || c.is_control() { ' ' } else { c }).collect();
     let mut stem = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
 
     if stem.len() > MAX_STEM_BYTES {

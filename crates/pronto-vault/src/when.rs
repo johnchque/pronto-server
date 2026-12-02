@@ -75,6 +75,28 @@ impl<'de> serde::Deserialize<'de> for When {
     }
 }
 
+/// In the API spec, a `When` is a string in one of the three forms.
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for When {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::String)
+            .description(Some(
+                "A date (`2026-12-05`), a floating local time (`2026-12-05T09:00`) or an exact instant \
+                 (`2026-12-05T09:00:00Z`, `2026-12-05T09:00:00+01:00`).",
+            ))
+            .examples(["2026-12-05", "2026-12-05T09:00", "2026-12-05T08:00:00Z"])
+            .into()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for When {
+    fn name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("When")
+    }
+}
+
 impl When {
     /// The current instant, as written in `created` / `completed`.
     pub fn now() -> Self {

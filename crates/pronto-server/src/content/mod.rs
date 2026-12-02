@@ -35,7 +35,7 @@ pub const INBOX: &str = "Inbox";
 pub const TRASH: &str = ".trash";
 
 /// An item as the API shows it. Derived from a vault file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Item {
     pub id: Uuid,
     pub kind: Kind,
@@ -63,6 +63,7 @@ pub struct Item {
     pub sections: Vec<String>,
     pub tags: Vec<String>,
     /// Properties Pronto doesn't interpret.
+    #[schema(value_type = Object)]
     pub extra: Map<String, Value>,
     pub created: Option<When>,
     pub updated_at: DateTime<Utc>,
@@ -102,16 +103,17 @@ impl Item {
 /// Extra properties as JSON. Values JSON can't hold (non-string keys, YAML
 /// tags) are left out of the API view but stay in the file.
 fn yaml_to_json(map: &serde_yaml::Mapping) -> Map<String, Value> {
-    map.iter()
-        .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), serde_json::to_value(v).ok()?)))
-        .collect()
+    map.iter().filter_map(|(k, v)| Some((k.as_str()?.to_owned(), serde_json::to_value(v).ok()?))).collect()
 }
 
 #[derive(Debug)]
 pub enum ContentError {
     NotFound,
     /// The request is wrong; `code` is the API error code.
-    Invalid { code: &'static str, message: String },
+    Invalid {
+        code: &'static str,
+        message: String,
+    },
     /// The file on disk can't be parsed any more (e.g. broken by hand). It is
     /// left untouched.
     Unreadable(String),
@@ -372,9 +374,7 @@ impl Content {
             }
             Err(e) => return Err(e.into()),
         };
-        let doc = Document::parse(&text)
-            .map_err(|e| ContentError::Unreadable(format!("{}: {e}", item.path)))?
-            .document;
+        let doc = Document::parse(&text).map_err(|e| ContentError::Unreadable(format!("{}: {e}", item.path)))?.document;
         if doc.id != Some(item.id) {
             return Err(ContentError::Unreadable(format!("{} no longer has this item's id", item.path)));
         }
@@ -389,12 +389,10 @@ impl Content {
     }
 
     async fn check_parent(&self, parent: Uuid, space: &str, this: Option<Uuid>) -> Result<Item> {
-        let item = self
-            .index
-            .get(parent)
-            .await?
-            .filter(|p| p.kind == Kind::Task && p.space == space)
-            .ok_or_else(|| ContentError::invalid("invalid_parent", "The parent must be a task in the same space."))?;
+        let item =
+            self.index.get(parent).await?.filter(|p| p.kind == Kind::Task && p.space == space).ok_or_else(|| {
+                ContentError::invalid("invalid_parent", "The parent must be a task in the same space.")
+            })?;
         if let Some(this) = this
             && self.index.parent_chain(parent).await?.contains(&this)
         {
@@ -473,11 +471,8 @@ fn load_vault(vault: &Path) -> anyhow::Result<(ScanReport, Vec<(Item, String)>)>
     }
     report.duplicate_ids.clear();
 
-    let project_ids: HashMap<PathBuf, Uuid> = report
-        .files
-        .iter()
-        .filter_map(|f| Some((f.own_project_dir()?.to_path_buf(), f.document.id?)))
-        .collect();
+    let project_ids: HashMap<PathBuf, Uuid> =
+        report.files.iter().filter_map(|f| Some((f.own_project_dir()?.to_path_buf(), f.document.id?))).collect();
 
     let mut items = Vec::with_capacity(report.files.len());
     for f in &report.files {

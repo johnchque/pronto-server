@@ -86,7 +86,12 @@ async fn project_view_groups_sections_and_docs() {
     assert!(s.read("john/move-flat/_project.md").contains("sections:\n- Packing\n- Admin\n"));
 
     create(&s, &t, json!({ "kind": "task", "title": "Buy boxes", "project_id": pid, "section": "Packing" })).await;
-    create(&s, &t, json!({ "kind": "task", "title": "Change address", "project_id": pid, "section": "Admin", "priority": "high" })).await;
+    create(
+        &s,
+        &t,
+        json!({ "kind": "task", "title": "Change address", "project_id": pid, "section": "Admin", "priority": "high" }),
+    )
+    .await;
     create(&s, &t, json!({ "kind": "task", "title": "Loose end", "project_id": pid })).await;
     create(&s, &t, json!({ "kind": "note", "title": "Inventory", "project_id": pid })).await;
     create(&s, &t, json!({ "kind": "project", "title": "Furniture", "project_id": pid })).await;
@@ -113,7 +118,8 @@ async fn project_view_groups_sections_and_docs() {
     let reordered = s.patch(&format!("/api/v1/items/{pid}"), &t, json!({ "sections": ["Admin", "Packing"] })).await;
     assert_eq!(reordered.body["sections"], json!(["Admin", "Packing"]));
     let task = create(&s, &t, json!({ "kind": "task", "title": "x" })).await;
-    let res = s.patch(&format!("/api/v1/items/{}", task["id"].as_str().unwrap()), &t, json!({ "sections": ["a"] })).await;
+    let res =
+        s.patch(&format!("/api/v1/items/{}", task["id"].as_str().unwrap()), &t, json!({ "sections": ["a"] })).await;
     assert_eq!(res.body["error"]["code"], "field_not_allowed");
 
     // Only projects have a project page.
@@ -124,7 +130,12 @@ async fn project_view_groups_sections_and_docs() {
 #[tokio::test]
 async fn search_finds_titles_bodies_and_tags() {
     let (s, t) = setup().await;
-    create(&s, &t, json!({ "kind": "note", "title": "Café recommendations", "body": "Try the pastéis de nata near the river." })).await;
+    create(
+        &s,
+        &t,
+        json!({ "kind": "note", "title": "Café recommendations", "body": "Try the pastéis de nata near the river." }),
+    )
+    .await;
     create(&s, &t, json!({ "kind": "task", "title": "Book flights", "tags": ["travel"] })).await;
     create(&s, &t, json!({ "kind": "task", "title": "Renew passport", "body": "Needed before the flight." })).await;
 
@@ -167,10 +178,19 @@ async fn search_follows_changes_and_permissions() {
 async fn item_filters() {
     let (s, t) = setup().await;
     let parent = create(&s, &t, json!({ "kind": "task", "title": "Plan party", "tags": ["Home"] })).await;
-    create(&s, &t, json!({ "kind": "task", "title": "Invite people", "parent_id": parent["id"], "priority": "urgent" })).await;
+    create(
+        &s,
+        &t,
+        json!({ "kind": "task", "title": "Invite people", "parent_id": parent["id"], "priority": "urgent" }),
+    )
+    .await;
     create(&s, &t, json!({ "kind": "task", "title": "Groceries", "tags": ["home", "errands"] })).await;
 
-    assert_eq!(titles(&s.get("/api/v1/items?tag=home", &t).await.body), ["Groceries", "Plan party"], "case-insensitive");
+    assert_eq!(
+        titles(&s.get("/api/v1/items?tag=home", &t).await.body),
+        ["Groceries", "Plan party"],
+        "case-insensitive"
+    );
     assert_eq!(titles(&s.get("/api/v1/items?tag=%23errands", &t).await.body), ["Groceries"]);
     assert_eq!(titles(&s.get("/api/v1/items?priority=urgent", &t).await.body), ["Invite people"]);
     let pid = parent["id"].as_str().unwrap();

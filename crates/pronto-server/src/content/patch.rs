@@ -14,43 +14,58 @@ use super::ContentError;
 /// `Some(None)` = explicitly `null`; `None` = absent.
 type Nullable<T> = Option<Option<T>>;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ItemPatch {
     pub title: Option<String>,
     pub body: Option<String>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<Uuid>)]
     pub project_id: Nullable<Uuid>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<Uuid>)]
     pub parent_id: Nullable<Uuid>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<Status>)]
     pub status: Nullable<Status>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<Priority>)]
     pub priority: Nullable<Priority>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<When>)]
     pub due: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<When>)]
     pub scheduled: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<When>)]
     pub completed: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<When>)]
     pub start: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<When>)]
     pub end: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<String>)]
     pub timezone: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<String>)]
     pub location: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<String>)]
     pub repeat: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<String>)]
     pub section: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
+    #[schema(value_type = Option<String>)]
     pub color: Nullable<String>,
     pub tags: Option<Vec<String>>,
     /// Projects: section names, in display order.
     pub sections: Option<Vec<String>>,
     /// Your own properties. Merged key by key; `null` removes a key.
+    #[schema(value_type = Option<Object>)]
     pub extra: Option<Map<String, Value>>,
 }
 
@@ -124,7 +139,10 @@ pub fn apply(doc: &mut Document, p: &ItemPatch) -> Result<(), ContentError> {
         check_kind(kind, "repeat", &[Task, Event])?;
         let rule = clean_text(v);
         if rule.as_deref().is_some_and(|r| !r.to_ascii_uppercase().contains("FREQ=")) {
-            return Err(ContentError::invalid("invalid_repeat", "`repeat` must be an RRULE like `FREQ=WEEKLY;BYDAY=MO`."));
+            return Err(ContentError::invalid(
+                "invalid_repeat",
+                "`repeat` must be an RRULE like `FREQ=WEEKLY;BYDAY=MO`.",
+            ));
         }
         doc.repeat = rule;
     }
@@ -186,7 +204,8 @@ pub fn apply(doc: &mut Document, p: &ItemPatch) -> Result<(), ContentError> {
             if value.is_null() {
                 doc.extra.remove(key.as_str());
             } else {
-                let yaml = serde_yaml::to_value(value).map_err(|e| ContentError::invalid("invalid_extra", e.to_string()))?;
+                let yaml =
+                    serde_yaml::to_value(value).map_err(|e| ContentError::invalid("invalid_extra", e.to_string()))?;
                 doc.extra.insert(key.as_str().into(), yaml);
             }
         }

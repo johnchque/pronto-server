@@ -6,18 +6,20 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use serde::Deserialize;
 
+use super::ErrorBody;
 use super::Json;
+use crate::AppState;
 use crate::accounts::{self, NewUser, User};
 use crate::auth::{self as authn, AdminUser};
 use crate::error::ApiResult;
-use crate::AppState;
 
 /// `GET /api/v1/admin/users`
+#[utoipa::path(get, path = "/admin/users", tag = "admin", operation_id = "listUsers", security(("token" = [])), responses((status = 200, body = Vec<User>), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 403, description = "Not allowed", body = ErrorBody)))]
 pub async fn list_users(State(state): State<Arc<AppState>>, _admin: AdminUser) -> ApiResult<Json<Vec<User>>> {
     Ok(Json(accounts::list_users(&state.db).await?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateUser {
     username: String,
     password: String,
@@ -26,6 +28,7 @@ pub struct CreateUser {
 
 /// `POST /api/v1/admin/users`: create an account for someone else, who can
 /// then log in and change the password.
+#[utoipa::path(post, path = "/admin/users", tag = "admin", operation_id = "createUser", security(("token" = [])), request_body = CreateUser, responses((status = 201, body = User), (status = 400, description = "Invalid request", body = ErrorBody), (status = 401, description = "Missing or invalid token", body = ErrorBody), (status = 403, description = "Not allowed", body = ErrorBody), (status = 409, description = "Conflict", body = ErrorBody)))]
 pub async fn create_user(
     State(state): State<Arc<AppState>>,
     AdminUser(admin): AdminUser,
