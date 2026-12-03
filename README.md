@@ -91,6 +91,22 @@ in the meantime (another device, or an edit in Obsidian) you get
 `412 edit_conflict` instead of overwriting it. `GET` with `If-None-Match`
 answers `304` when nothing changed.
 
+**Sync** (for offline-first apps; details in
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#sync)):
+
+| Method & path       | What it does |
+|---------------------|--------------|
+| `GET /sync?cursor=` | Changes since your cursor (full snapshot without one, `reset: true`): `changed` items with bodies, `deleted` ids, next `cursor`, `has_more`, your `last_mutation_id`, the server `clock` |
+| `POST /sync`        | `{mutations: [{id, op, kind, item_id, at, seen?, space_id?, fields?}]}`: edits made on the device, each with its own result (`applied`, `partial`, `superseded`, `deleted`, `duplicate`, `rejected`) |
+| `GET /sync/events`  | Server-Sent Events: a `changes` event means "pull now" |
+
+A client loop: keep an outbox of mutations (ids 1, 2, 3…, `at` from a
+hybrid logical clock with your device id), push it, then pull until
+`has_more` is false, drop outbox entries up to `last_mutation_id`, and
+advance your clock past `clock`. Conflicts merge per field (latest edit
+wins); concurrent text edits keep the losing text as a "(conflict from …)"
+note.
+
 Every response carries an `x-request-id` (yours is kept if you send one),
 which also appears on the server's log line for that request.
 
@@ -139,6 +155,9 @@ The base URL is the server's address (e.g. `https://pronto.example.eu`); paths
 already include `/api/v1`. Protected operations use bearer auth (`token`).
 
 ## Develop
+
+Read [docs/CONVENTIONS.md](docs/CONVENTIONS.md) before changing code: it
+describes how the API, storage and tests are built here, with checklists.
 
 ```sh
 cargo test                                         # everything, incl. API tests

@@ -6,10 +6,16 @@
 //!
 //! Before changing an item, the file is re-read from disk, so edits made by
 //! other tools (Obsidian, an editor, git) to other fields are kept.
+//!
+//! Every write also records, per field, *when* it was written (a hybrid
+//! logical clock, see [`hlc`]) and notifies listeners, which is what sync
+//! ([`sync`]) builds on.
 
 pub mod dates;
+pub mod hlc;
 pub mod index;
 pub mod patch;
+pub mod sync;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -17,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -25,8 +31,9 @@ use pronto_vault::fs::{etag, free_dir, free_name, free_path, move_to_trash, writ
 use pronto_vault::title::{file_stem, slug};
 use pronto_vault::{Document, Kind, PROJECT_FILE, Priority, ScanReport, Status, When, set_id};
 
+use hlc::{Clock, Hlc};
 use index::{Filter, Hit, Index};
-use patch::{ItemPatch, clean_title};
+use patch::{FIELDS, ItemPatch, clean_title};
 
 /// Where items without a project are created, inside each space.
 pub const INBOX: &str = "Inbox";
@@ -153,24 +160,69 @@ pub struct Content {
     vault: PathBuf,
     index: Index,
     write_lock: Mutex<()>,
+    clock: Clock,
+    /// Sends the space folder of every change.
+    changed: broadcast::Sender<String>,
 }
 
 impl Content {
-    /// Build a fresh index from the vault. Files without an id (or with a
-    /// copied one) get a new id written into their frontmatter.
+    /// Open the index and bring it up to date with the vault. Files without
+    /// an id (or with a copied one) get a new id written into their
+    /// frontmatter.
     pub async fn open(vault: PathBuf, index_path: &Path) -> anyhow::Result<(Self, ScanReport)> {
-        let index = Index::create(index_path).await?;
-        let content = Self { vault, index, write_lock: Mutex::new(()) };
-        let report = content.rebuild().await?;
+        let (index, fresh) = Index::open(index_path).await?;
+        if fresh {
+            info!("building the index from the vault (new sync epoch: devices will resync)");
+        }
+        let (changed, _) = broadcast::channel(256);
+        let content = Self { vault, index, write_lock: Mutex::new(()), clock: Clock::new("server"), changed };
+        let report = content.reconcile().await?;
         Ok((content, report))
     }
 
-    pub async fn rebuild(&self) -> anyhow::Result<ScanReport> {
+    /// Compare the vault with the index and apply the differences: files
+    /// added, edited, moved or removed while the server wasn't watching.
+    /// Each difference becomes a change devices will pull.
+    pub async fn reconcile(&self) -> anyhow::Result<ScanReport> {
         let _guard = self.write_lock.lock().await;
         let vault = self.vault.clone();
         let (report, items) = tokio::task::spawn_blocking(move || load_vault(&vault)).await??;
-        self.index.replace_all(&items).await?;
+        let mut known: HashMap<Uuid, Item> = self.index.all().await?.into_iter().map(|i| (i.id, i)).collect();
+        let now = self.clock.now();
+        let (mut added, mut changed) = (0, 0);
+        for item in items {
+            match known.remove(&item.id) {
+                None => {
+                    self.index.upsert(&item).await?;
+                    self.index.set_clocks(item.id, FIELDS, &now).await?;
+                    added += 1;
+                }
+                Some(old) => {
+                    let fields = changed_fields(&old, &item);
+                    if !fields.is_empty() || old.etag != item.etag || old.path != item.path || old.space != item.space {
+                        self.index.upsert(&item).await?;
+                        self.index.set_clocks(item.id, &fields, &now).await?;
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        let removed = known.len();
+        for id in known.into_keys() {
+            self.index.delete(id).await?;
+        }
+        info!(added, changed, removed, "index is up to date with the vault");
         Ok(report)
+    }
+
+    /// Listen for changes: receives the space folder of each change.
+    pub fn subscribe(&self) -> broadcast::Receiver<String> {
+        self.changed.subscribe()
+    }
+
+    fn notify(&self, space: &str) {
+        // No listeners is fine.
+        let _ = self.changed.send(space.to_owned());
     }
 
     /// An item, with its body if `with_body`.
@@ -192,6 +244,25 @@ impl Content {
 
     pub async fn create(&self, space: &str, kind: Kind, patch: ItemPatch) -> Result<Item> {
         let _guard = self.write_lock.lock().await;
+        self.create_inner(space, kind, patch, None, &self.clock.now()).await
+    }
+
+    /// Create (caller holds the write lock), stamping every field with `at`.
+    async fn create_inner(
+        &self,
+        space: &str,
+        kind: Kind,
+        patch: ItemPatch,
+        id: Option<Uuid>,
+        at: &Hlc,
+    ) -> Result<Item> {
+        let item = self.create_file(space, kind, patch, id).await?;
+        self.index.set_clocks(item.id, FIELDS, at).await?;
+        self.notify(space);
+        Ok(item)
+    }
+
+    async fn create_file(&self, space: &str, kind: Kind, patch: ItemPatch, id: Option<Uuid>) -> Result<Item> {
         let title = clean_title(patch.title.as_deref().unwrap_or(""))?;
         if kind == Kind::Event && !matches!(patch.start, Some(Some(_))) {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
@@ -217,6 +288,9 @@ impl Content {
             (None, _) => self.vault.join(space).join(INBOX),
         };
         let mut doc = Document::new(kind);
+        if id.is_some() {
+            doc.id = id;
+        }
         patch::apply(&mut doc, &patch)?;
 
         let written = blocking({
@@ -243,6 +317,20 @@ impl Content {
     /// including outside Pronto, are never silently overwritten).
     pub async fn update(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>) -> Result<Item> {
         let _guard = self.write_lock.lock().await;
+        self.update_inner(id, patch, if_match, &self.clock.now()).await
+    }
+
+    /// Update (caller holds the write lock), stamping the written fields
+    /// with `at`.
+    async fn update_inner(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>, at: &Hlc) -> Result<Item> {
+        let fields = patch.fields();
+        let item = self.update_file(id, patch, if_match).await?;
+        self.index.set_clocks(id, &fields, at).await?;
+        self.notify(&item.space);
+        Ok(item)
+    }
+
+    async fn update_file(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>) -> Result<Item> {
         let current = self.index.get(id, false).await?.ok_or(ContentError::NotFound)?;
         let (mut doc, disk_etag) = self.read_current(&current).await?;
         if if_match.is_some_and(|expected| expected != disk_etag) {
@@ -354,7 +442,20 @@ impl Content {
     /// `if_match` works as in [`Content::update`].
     pub async fn delete(&self, id: Uuid, if_match: Option<&str>) -> Result<()> {
         let _guard = self.write_lock.lock().await;
+        self.delete_inner(id, if_match).await
+    }
+
+    /// Delete (caller holds the write lock).
+    async fn delete_inner(&self, id: Uuid, if_match: Option<&str>) -> Result<()> {
+        let space = self.delete_files(id, if_match).await?;
+        self.notify(&space);
+        Ok(())
+    }
+
+    /// Returns the space the item was in.
+    async fn delete_files(&self, id: Uuid, if_match: Option<&str>) -> Result<String> {
         let current = self.index.get(id, false).await?.ok_or(ContentError::NotFound)?;
+        let space = current.space.clone();
         if let Some(expected) = if_match {
             let (_, disk_etag) = self.read_current(&current).await?;
             if expected != disk_etag {
@@ -377,7 +478,7 @@ impl Content {
             .await?;
             self.index.delete_under(&self.rel(&dir)?).await?;
             self.index.delete(id).await?;
-            return Ok(());
+            return Ok(space);
         }
 
         // The task and all its descendants (bounded against hand-made cycles).
@@ -406,7 +507,7 @@ impl Content {
         for item in doomed {
             self.index.delete(item.id).await?;
         }
-        Ok(())
+        Ok(space)
     }
 
     // ---------- helpers ----------
@@ -484,6 +585,33 @@ impl Content {
     fn own_dir(&self, project: &Item) -> PathBuf {
         parent_of(&self.abs(&project.path))
     }
+}
+
+/// Which fields differ between two versions of an item (used when a file was
+/// changed outside Pronto, to stamp only what actually changed).
+fn changed_fields(old: &Item, new: &Item) -> Vec<&'static str> {
+    let diffs = [
+        ("title", old.title != new.title),
+        ("body", old.body != new.body),
+        ("project_id", old.project_id != new.project_id),
+        ("parent_id", old.parent_id != new.parent_id),
+        ("section", old.section != new.section),
+        ("status", old.status != new.status),
+        ("priority", old.priority != new.priority),
+        ("due", old.due != new.due),
+        ("scheduled", old.scheduled != new.scheduled),
+        ("completed", old.completed != new.completed),
+        ("start", old.start != new.start),
+        ("end", old.end != new.end),
+        ("timezone", old.timezone != new.timezone),
+        ("location", old.location != new.location),
+        ("repeat", old.repeat != new.repeat),
+        ("color", old.color != new.color),
+        ("sections", old.sections != new.sections),
+        ("tags", old.tags != new.tags),
+        ("extra", old.extra != new.extra),
+    ];
+    diffs.into_iter().filter(|(_, differs)| *differs).map(|(name, _)| name).collect()
 }
 
 /// A file Pronto just wrote.

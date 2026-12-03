@@ -184,6 +184,11 @@ pub async fn authenticate(db: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<Op
     Ok(Some((user, device_id)))
 }
 
+/// A device's display name, e.g. for naming conflict copies.
+pub async fn device_name(db: &SqlitePool, device_id: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT name FROM devices WHERE id = ?").bind(device_id).fetch_optional(db).await
+}
+
 pub async fn list_devices(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<Device>> {
     sqlx::query_as("SELECT id, name, created_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY created_at")
         .bind(user_id)

@@ -2458,6 +2458,164 @@
           }
         ]
       }
+    },
+    "/api/v1/sync": {
+      "get": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Changes since your cursor (a full sync without one).",
+        "operationId": "pull",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "From your last pull. Leave out for a full sync.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–2000; default 500. If `has_more`, pull again right away.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "u-int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pull"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Apply edits made on this device. Merges per field, latest edit wins; see\nthe result of each mutation. Pull afterwards to get the merged state.",
+        "operationId": "push",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sync/events": {
+      "get": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "A stream of Server-Sent Events. Each `changes` event (data:\n`{\"space_id\": \"…\"}`) means something changed in one of your spaces: pull.\nKeep-alive comments are sent every few seconds.",
+        "operationId": "syncEvents",
+        "responses": {
+          "200": {
+            "description": "An event stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -2927,6 +3085,22 @@
           }
         }
       },
+      "Deleted": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          }
+        }
+      },
       "Device": {
         "type": "object",
         "required": [
@@ -3217,6 +3391,22 @@
         },
         "additionalProperties": false
       },
+      "Hlc": {
+        "type": "string",
+        "description": "Hybrid logical clock: `<unix ms, 16 digits>-<counter, 4 digits>-<node id>`. Compares as text. Make one per edit with your device id as node; after each sync, advance your clock past the server's `clock`.",
+        "examples": [
+          "0001764720000000-0000-phone"
+        ]
+      },
+      "Kind": {
+        "type": "string",
+        "enum": [
+          "project",
+          "task",
+          "event",
+          "note"
+        ]
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -3256,6 +3446,67 @@
             "description": "Spaces this user can access; their personal space comes first."
           }
         }
+      },
+      "MutationOp": {
+        "type": "string",
+        "enum": [
+          "create",
+          "update",
+          "delete"
+        ]
+      },
+      "MutationResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "ignored"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MutationStatus"
+          },
+          "ignored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields skipped because a newer edit exists."
+          },
+          "conflict_copy_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "A note created to keep text that would otherwise be overwritten."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ErrorDetail"
+              }
+            ]
+          }
+        }
+      },
+      "MutationStatus": {
+        "type": "string",
+        "enum": [
+          "applied",
+          "partial",
+          "superseded",
+          "deleted",
+          "duplicate",
+          "rejected"
+        ]
       },
       "Note": {
         "type": "object",
@@ -4040,6 +4291,154 @@
         },
         "additionalProperties": false
       },
+      "Pull": {
+        "type": "object",
+        "required": [
+          "reset",
+          "changed",
+          "deleted",
+          "cursor",
+          "has_more",
+          "last_mutation_id",
+          "clock"
+        ],
+        "properties": {
+          "reset": {
+            "type": "boolean",
+            "description": "True when this is a full sync: replace everything you have with what\nfollows (more pages may come while `has_more`)."
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnyItem"
+            },
+            "description": "Items created or changed, in their current state, with bodies."
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Deleted"
+            },
+            "description": "Items deleted since your cursor."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pass back as `cursor` next time."
+          },
+          "has_more": {
+            "type": "boolean",
+            "description": "More changes are waiting: pull again with the new cursor."
+          },
+          "last_mutation_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The highest mutation id the server has applied from this device.\nMutations up to here can be dropped from your outbox."
+          },
+          "clock": {
+            "$ref": "#/components/schemas/Hlc",
+            "description": "The server's clock. Move your clock past it, and send it as `seen`\nwith the edits you make from now on."
+          }
+        }
+      },
+      "PushMutation": {
+        "type": "object",
+        "description": "One edit made on the device.",
+        "required": [
+          "id",
+          "op",
+          "kind",
+          "item_id",
+          "at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Increasing per device (1, 2, 3…). Mutations at or below the server's\n`last_mutation_id` are skipped as already applied."
+          },
+          "op": {
+            "$ref": "#/components/schemas/MutationOp"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Generated on the device for creates (UUIDv7)."
+          },
+          "at": {
+            "$ref": "#/components/schemas/Hlc",
+            "description": "When the edit was made."
+          },
+          "seen": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Hlc",
+                "description": "The server `clock` from your last pull when you made the edit."
+              }
+            ]
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Create only; defaults to the project's space, else your personal space."
+          },
+          "fields": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The fields, as in the kind's create body (`CreateTask`, …) or update\nbody (`TaskPatch`, …). Not used for deletes."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushRequest": {
+        "type": "object",
+        "required": [
+          "mutations"
+        ],
+        "properties": {
+          "mutations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PushMutation"
+            },
+            "description": "In order. At most 500 per request."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PushResponse": {
+        "type": "object",
+        "required": [
+          "results",
+          "last_mutation_id",
+          "clock"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MutationResult"
+            }
+          },
+          "last_mutation_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "clock": {
+            "$ref": "#/components/schemas/Hlc",
+            "description": "The server's clock; move your clock past it."
+          }
+        }
+      },
       "SearchHit": {
         "type": "object",
         "required": [
@@ -4515,6 +4914,10 @@
     {
       "name": "search",
       "description": "Full-text search across all kinds"
+    },
+    {
+      "name": "sync",
+      "description": "Offline-first sync: pull changes, push edits, listen for events"
     }
   ]
 }

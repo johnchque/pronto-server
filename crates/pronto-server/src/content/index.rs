@@ -1,6 +1,10 @@
-//! `index.db`: a queryable copy of the vault. Disposable: it is deleted and
-//! rebuilt from the files on every start, so its schema lives here, in code,
-//! with no migrations.
+//! `index.db`: a queryable copy of the vault, plus sync bookkeeping.
+//!
+//! It survives restarts; on start it is reconciled with the files (see
+//! `Content::open`). Its schema lives here, in code. When [`SCHEMA_VERSION`]
+//! changes, or the file is lost, it is rebuilt from the vault with a new
+//! *epoch*, which tells devices to do a full resync. Nothing in it is
+//! content: the vault stays the source of truth.
 //!
 //! One `items` table holds all four kinds ("single-table inheritance"): they
 //! share most fields and are often queried together (search, project
@@ -9,6 +13,7 @@
 //!
 //! Paths are relative to the vault root with `/` separators.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -21,6 +26,10 @@ use uuid::Uuid;
 use pronto_vault::{Kind, Priority, Status, When};
 
 use super::Item;
+use super::hlc::Hlc;
+
+/// Bump when the schema below changes: the index is then rebuilt.
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE items (
@@ -98,10 +107,51 @@ CREATE TRIGGER items_au AFTER UPDATE ON items BEGIN
     VALUES ('delete', old.rowid, old.title, old.body, old.tags_text);
     INSERT INTO items_fts (rowid, title, body, tags_text) VALUES (new.rowid, new.title, new.body, new.tags_text);
 END;
+
+-- Sync bookkeeping ----------------------------------------------------------
+
+-- `epoch`: identifies this index; a rebuilt index gets a new one.
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- The latest change of every item, ever: devices pull "changes after seq N".
+-- Deleted items stay as tombstones so devices learn about the deletion.
+CREATE TABLE changes (
+    item_id TEXT PRIMARY KEY,
+    seq     INTEGER NOT NULL UNIQUE,
+    space   TEXT NOT NULL,
+    kind    TEXT NOT NULL,
+    deleted INTEGER NOT NULL
+);
+CREATE INDEX changes_space_seq ON changes(space, seq);
+
+-- When each field of each item was last written (hybrid logical clock), so
+-- concurrent edits merge field by field, latest edit winning.
+CREATE TABLE field_clocks (
+    item_id TEXT NOT NULL,
+    field   TEXT NOT NULL,
+    clock   TEXT NOT NULL,
+    PRIMARY KEY (item_id, field)
+);
+
+-- The last pushed change applied for each device (makes pushes idempotent).
+CREATE TABLE sync_clients (
+    device_id        TEXT PRIMARY KEY,
+    last_mutation_id INTEGER NOT NULL
+);
 "#;
 
 pub struct Index {
     pool: SqlitePool,
+    epoch: String,
+}
+
+/// One entry of the change log.
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub item_id: Uuid,
+    pub seq: i64,
+    pub kind: Kind,
+    pub deleted: bool,
 }
 
 /// Which items to list. `None` means "don't filter on this".
@@ -136,40 +186,49 @@ pub struct Hit {
 }
 
 impl Index {
-    /// Start from an empty index (any previous file is deleted).
-    pub async fn create(path: &Path) -> anyhow::Result<Self> {
-        for suffix in ["", "-wal", "-shm"] {
-            let file = format!("{}{suffix}", path.display());
-            match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(e).with_context(|| format!("removing old index {file}"));
+    /// Open the index, rebuilding it (with a new epoch) if it's missing or
+    /// was made by a different schema version. Returns whether it's new.
+    pub async fn open(path: &Path) -> anyhow::Result<(Self, bool)> {
+        let pool = connect(path).await?;
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&pool).await?;
+        let pool = if version == SCHEMA_VERSION {
+            pool
+        } else {
+            pool.close().await;
+            for suffix in ["", "-wal", "-shm"] {
+                let file = format!("{}{suffix}", path.display());
+                match std::fs::remove_file(&file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(e).with_context(|| format!("removing old index {file}"));
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            // It's a cache: losing the last writes in a power cut is fine.
-            .synchronous(SqliteSynchronous::Off)
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5));
-        let pool = SqlitePoolOptions::new().max_connections(8).connect_with(options).await?;
-        sqlx::raw_sql(SCHEMA).execute(&pool).await?;
-        Ok(Self { pool })
+            let pool = connect(path).await?;
+            sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+            sqlx::query("INSERT INTO meta (key, value) VALUES ('epoch', ?)")
+                .bind(Uuid::now_v7().simple().to_string())
+                .execute(&pool)
+                .await?;
+            sqlx::raw_sql(&format!("PRAGMA user_version = {SCHEMA_VERSION}")).execute(&pool).await?;
+            pool
+        };
+        let epoch: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'epoch'").fetch_one(&pool).await?;
+        Ok((Self { pool, epoch }, version != SCHEMA_VERSION))
     }
 
-    /// Replace the whole index in one transaction.
-    pub async fn replace_all(&self, items: &[Item]) -> sqlx::Result<()> {
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM items").execute(&mut *tx).await?;
-        for item in items {
-            insert(&mut tx, item).await?;
-        }
-        tx.commit().await
+    /// Identifies this index. Cursors from another epoch mean "start over".
+    pub fn epoch(&self) -> &str {
+        &self.epoch
     }
 
+    /// Every item, with bodies (used to reconcile with the vault on start).
+    pub async fn all(&self) -> sqlx::Result<Vec<Item>> {
+        let rows: Vec<Row> = sqlx::query_as(&select(true, "items i")).fetch_all(&self.pool).await?;
+        rows.into_iter().map(Row::into_item).collect()
+    }
+
+    /// Insert or replace an item, and log the change.
     pub async fn upsert(&self, item: &Item) -> sqlx::Result<()> {
         let mut tx = self.pool.begin().await?;
         // A stale row may still claim this path (e.g. a file replaced on disk).
@@ -179,6 +238,7 @@ impl Index {
             .execute(&mut *tx)
             .await?;
         insert(&mut tx, item).await?;
+        log_change(&mut tx, item.id, &item.space, item.kind, false).await?;
         tx.commit().await
     }
 
@@ -246,31 +306,180 @@ impl Index {
         Ok(chain)
     }
 
+    /// Remove an item, leaving a tombstone in the change log.
     pub async fn delete(&self, id: Uuid) -> sqlx::Result<()> {
-        sqlx::query("DELETE FROM items WHERE id = ?").bind(id.to_string()).execute(&self.pool).await?;
-        Ok(())
+        let mut tx = self.pool.begin().await?;
+        delete_one(&mut tx, id).await?;
+        tx.commit().await
     }
 
-    /// Remove everything inside folder `dir`.
+    /// Remove everything inside folder `dir`, leaving tombstones.
     pub async fn delete_under(&self, dir: &str) -> sqlx::Result<()> {
-        sqlx::query("DELETE FROM items WHERE substr(path, 1, length(?1)) = ?1")
+        let mut tx = self.pool.begin().await?;
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM items WHERE substr(path, 1, length(?1)) = ?1")
             .bind(format!("{dir}/"))
-            .execute(&self.pool)
+            .fetch_all(&mut *tx)
             .await?;
-        Ok(())
+        for id in ids.iter().filter_map(|s| s.parse().ok()) {
+            delete_one(&mut tx, id).await?;
+        }
+        tx.commit().await
     }
 
-    /// A folder was renamed or moved: rewrite the paths of everything in it.
+    /// A folder was renamed or moved: rewrite the paths of everything in it
+    /// (each counts as a change, since `path` is part of every item).
     pub async fn move_dir(&self, from: &str, to: &str) -> sqlx::Result<()> {
-        sqlx::query(
-            "UPDATE items SET path = ?2 || substr(path, length(?1) + 1) WHERE substr(path, 1, length(?1)) = ?1",
+        let mut tx = self.pool.begin().await?;
+        let moved: Vec<(String, String, String)> = sqlx::query_as(
+            "UPDATE items SET path = ?2 || substr(path, length(?1) + 1) WHERE substr(path, 1, length(?1)) = ?1
+             RETURNING id, space, kind",
         )
         .bind(format!("{from}/"))
         .bind(format!("{to}/"))
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, space, kind) in moved {
+            if let (Ok(id), Ok(kind)) = (id.parse(), kind.parse()) {
+                log_change(&mut tx, id, &space, kind, false).await?;
+            }
+        }
+        tx.commit().await
+    }
+
+    // ---------- sync ----------
+
+    /// Highest change number so far (0 when empty).
+    pub async fn max_seq(&self) -> sqlx::Result<i64> {
+        sqlx::query_scalar("SELECT coalesce(max(seq), 0) FROM changes").fetch_one(&self.pool).await
+    }
+
+    /// Changes after `after` in `spaces`, oldest first.
+    pub async fn changes_since(&self, after: i64, spaces: &[String], limit: u32) -> sqlx::Result<Vec<Change>> {
+        if spaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut q: QueryBuilder<Sqlite> =
+            QueryBuilder::new("SELECT item_id, seq, kind, deleted FROM changes WHERE seq > ");
+        q.push_bind(after).push(" AND space IN (");
+        let mut list = q.separated(", ");
+        for space in spaces {
+            list.push_bind(space.clone());
+        }
+        q.push(") ORDER BY seq LIMIT ").push_bind(limit);
+        let rows: Vec<(String, i64, String, bool)> = q.build_query_as().fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, seq, kind, deleted)| {
+                Some(Change { item_id: id.parse().ok()?, seq, kind: kind.parse().ok()?, deleted })
+            })
+            .collect())
+    }
+
+    /// Whether `id` existed once and was deleted.
+    pub async fn is_deleted(&self, id: Uuid) -> sqlx::Result<bool> {
+        let deleted: Option<bool> = sqlx::query_scalar("SELECT deleted FROM changes WHERE item_id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(deleted == Some(true))
+    }
+
+    /// When each field of `id` was last written.
+    pub async fn clocks(&self, id: Uuid) -> sqlx::Result<HashMap<String, Hlc>> {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT field, clock FROM field_clocks WHERE item_id = ?")
+            .bind(id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().filter_map(|(field, clock)| Some((field, clock.parse().ok()?))).collect())
+    }
+
+    /// Record that `fields` of `id` were written at `clock`.
+    pub async fn set_clocks(&self, id: Uuid, fields: &[&str], clock: &Hlc) -> sqlx::Result<()> {
+        let mut tx = self.pool.begin().await?;
+        for field in fields {
+            sqlx::query(
+                "INSERT INTO field_clocks (item_id, field, clock) VALUES (?, ?, ?)
+                 ON CONFLICT (item_id, field) DO UPDATE SET clock = excluded.clock",
+            )
+            .bind(id.to_string())
+            .bind(field)
+            .bind(clock.to_string())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await
+    }
+
+    pub async fn last_mutation_id(&self, device_id: &str) -> sqlx::Result<i64> {
+        let id: Option<i64> = sqlx::query_scalar("SELECT last_mutation_id FROM sync_clients WHERE device_id = ?")
+            .bind(device_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(id.unwrap_or(0))
+    }
+
+    pub async fn set_last_mutation_id(&self, device_id: &str, id: i64) -> sqlx::Result<()> {
+        sqlx::query(
+            "INSERT INTO sync_clients (device_id, last_mutation_id) VALUES (?, ?)
+             ON CONFLICT (device_id) DO UPDATE SET last_mutation_id = max(last_mutation_id, excluded.last_mutation_id)",
+        )
+        .bind(device_id)
+        .bind(id)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
+}
+
+async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        // It holds sync state now, so writes must survive crashes. (A power
+        // cut can still lose the last moments; cursors from "the future"
+        // are detected and answered with a full resync.)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(5));
+    Ok(SqlitePoolOptions::new().max_connections(8).connect_with(options).await?)
+}
+
+/// Give `id` the next change number. Each item keeps only its latest change.
+async fn log_change(
+    tx: &mut sqlx::Transaction<'_, Sqlite>,
+    id: Uuid,
+    space: &str,
+    kind: Kind,
+    deleted: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO changes (item_id, seq, space, kind, deleted)
+         VALUES (?1, (SELECT coalesce(max(seq), 0) + 1 FROM changes), ?2, ?3, ?4)
+         ON CONFLICT (item_id) DO UPDATE SET seq = excluded.seq, space = excluded.space,
+                                             kind = excluded.kind, deleted = excluded.deleted",
+    )
+    .bind(id.to_string())
+    .bind(space)
+    .bind(kind.as_str())
+    .bind(deleted)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn delete_one(tx: &mut sqlx::Transaction<'_, Sqlite>, id: Uuid) -> sqlx::Result<()> {
+    let row: Option<(String, String)> = sqlx::query_as("DELETE FROM items WHERE id = ? RETURNING space, kind")
+        .bind(id.to_string())
+        .fetch_optional(&mut **tx)
+        .await?;
+    if let Some((space, kind)) = row
+        && let Ok(kind) = kind.parse()
+    {
+        log_change(tx, id, &space, kind, true).await?;
+    }
+    sqlx::query("DELETE FROM field_clocks WHERE item_id = ?").bind(id.to_string()).execute(&mut **tx).await?;
+    Ok(())
 }
 
 /// Every item column, selected from `from` (which must alias items as `i`).

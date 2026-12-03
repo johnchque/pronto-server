@@ -71,6 +71,11 @@ impl ApiError {
         }
     }
 
+    /// The `{code, message}` part, e.g. for per-item results in a batch.
+    pub fn into_detail(self) -> ErrorDetail {
+        ErrorDetail { code: self.code.to_owned(), message: self.message }
+    }
+
     /// Log the cause; never leak it to the client.
     pub fn internal(err: impl std::fmt::Display) -> Self {
         tracing::error!("internal error: {err}");

@@ -10,6 +10,7 @@ mod auth;
 mod collections;
 mod resources;
 mod server;
+mod sync;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,6 +60,7 @@ pub use crate::error::ErrorBody;
         (name = "events", description = "Events. A day's agenda: `from=<day>&to=<day>`"),
         (name = "notes", description = "Notes: documents, alone or in a project"),
         (name = "search", description = "Full-text search across all kinds"),
+        (name = "sync", description = "Offline-first sync: pull changes, push edits, listen for events"),
     ),
     components(schemas(ErrorBody))
 )]
@@ -94,7 +96,9 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(collections::events::get, collections::events::update, collections::events::delete))
         .routes(routes!(collections::list_notes, collections::notes::create))
         .routes(routes!(collections::notes::get, collections::notes::update, collections::notes::delete))
-        .routes(routes!(collections::search));
+        .routes(routes!(collections::search))
+        .routes(routes!(sync::pull, sync::push))
+        .routes(routes!(sync::events));
     let (router, mut spec) = OpenApiRouter::with_openapi(ApiDoc::openapi()).nest("/api/v1", v1).split_for_parts();
     spec.servers = Some(vec![Server::new("/")]);
     (router, spec)

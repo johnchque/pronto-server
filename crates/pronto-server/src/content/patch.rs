@@ -14,7 +14,7 @@ use super::ContentError;
 /// `Some(None)` = explicitly `null`; `None` = absent.
 pub type Nullable<T> = Option<Option<T>>;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemPatch {
     pub title: Option<String>,
@@ -52,6 +52,84 @@ pub struct ItemPatch {
     pub sections: Option<Vec<String>>,
     /// Your own properties. Merged key by key; `null` removes a key.
     pub extra: Option<Map<String, Value>>,
+}
+
+/// Every field an item can have, as named in sync clocks.
+pub const FIELDS: &[&str] = &[
+    "title",
+    "body",
+    "project_id",
+    "parent_id",
+    "section",
+    "status",
+    "priority",
+    "due",
+    "scheduled",
+    "completed",
+    "start",
+    "end",
+    "timezone",
+    "location",
+    "repeat",
+    "color",
+    "sections",
+    "tags",
+    "extra",
+];
+
+impl ItemPatch {
+    /// The fields this patch writes. Setting `status` also writes
+    /// `completed` (it stamps or clears it).
+    pub fn fields(&self) -> Vec<&'static str> {
+        let set = [
+            ("title", self.title.is_some()),
+            ("body", self.body.is_some()),
+            ("project_id", self.project_id.is_some()),
+            ("parent_id", self.parent_id.is_some()),
+            ("section", self.section.is_some()),
+            ("status", self.status.is_some()),
+            ("priority", self.priority.is_some()),
+            ("due", self.due.is_some()),
+            ("scheduled", self.scheduled.is_some()),
+            ("completed", self.completed.is_some() || self.status.is_some()),
+            ("start", self.start.is_some()),
+            ("end", self.end.is_some()),
+            ("timezone", self.timezone.is_some()),
+            ("location", self.location.is_some()),
+            ("repeat", self.repeat.is_some()),
+            ("color", self.color.is_some()),
+            ("sections", self.sections.is_some()),
+            ("tags", self.tags.is_some()),
+            ("extra", self.extra.is_some()),
+        ];
+        set.into_iter().filter(|(_, present)| *present).map(|(name, _)| name).collect()
+    }
+
+    /// Stop writing `field` (it lost to a newer edit).
+    pub fn drop_field(&mut self, field: &str) {
+        match field {
+            "title" => self.title = None,
+            "body" => self.body = None,
+            "project_id" => self.project_id = None,
+            "parent_id" => self.parent_id = None,
+            "section" => self.section = None,
+            "status" => self.status = None,
+            "priority" => self.priority = None,
+            "due" => self.due = None,
+            "scheduled" => self.scheduled = None,
+            "completed" => self.completed = None,
+            "start" => self.start = None,
+            "end" => self.end = None,
+            "timezone" => self.timezone = None,
+            "location" => self.location = None,
+            "repeat" => self.repeat = None,
+            "color" => self.color = None,
+            "sections" => self.sections = None,
+            "tags" => self.tags = None,
+            "extra" => self.extra = None,
+            _ => {}
+        }
+    }
 }
 
 pub fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Nullable<T>, D::Error> {
@@ -212,6 +290,23 @@ mod tests {
 
     fn patch(json: serde_json::Value) -> ItemPatch {
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn fields_and_drop_field_cover_every_field() {
+        let all = patch(serde_json::json!({
+            "title": "t", "body": "b", "project_id": null, "parent_id": null, "section": "s", "status": "done",
+            "priority": "low", "due": null, "scheduled": null, "completed": null, "start": null, "end": null,
+            "timezone": null, "location": null, "repeat": null, "color": null, "sections": [], "tags": [], "extra": {}
+        }));
+        assert_eq!(all.fields(), FIELDS);
+        let mut emptied = all.clone();
+        for field in FIELDS {
+            emptied.drop_field(field);
+        }
+        assert!(emptied.fields().is_empty());
+        let status_only = patch(serde_json::json!({ "status": "done" }));
+        assert_eq!(status_only.fields(), ["status", "completed"]);
     }
 
     #[test]
