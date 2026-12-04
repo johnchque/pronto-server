@@ -108,6 +108,11 @@ resource!(
         due: Option<When> = |i| i.due,
         /// When you plan to do it. A task shows up on this day, else on `due`.
         scheduled: Option<When> = |i| i.scheduled,
+        /// How long it takes, in minutes (1–10080). With a `scheduled` time it's
+        /// a block on the calendar; without one, an estimate. Missing: not set
+        /// (apps pick their own default, e.g. 15).
+        #[schema(minimum = 1, maximum = 10080)]
+        duration_minutes: Option<u32> = |i| i.duration,
         /// When it was done or cancelled.
         completed: Option<When> = |i| i.completed,
         /// iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`.
@@ -271,6 +276,9 @@ write_bodies!(CreateTask, TaskPatch,
         due: When,
         /// When you plan to do it.
         scheduled: When,
+        /// How long it takes, in minutes (1–10080).
+        #[schema(minimum = 1, maximum = 10080)]
+        duration_minutes: u32,
         completed: When,
         /// iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`.
         repeat: String,

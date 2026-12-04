@@ -115,6 +115,7 @@ mod tests {
             priority: None,
             due: None,
             scheduled: None,
+            duration: None,
             completed: None,
             start: None,
             end: None,

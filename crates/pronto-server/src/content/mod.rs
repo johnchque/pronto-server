@@ -1,7 +1,9 @@
 //! Content: projects, tasks, events and notes.
 //!
 //! The vault (Markdown files) is the source of truth; [`index::Index`] is a
-//! queryable copy. Every change writes the file first, then updates the index.
+//! queryable copy in Postgres. Every change writes the file first, then
+//! updates the store. (From M6.5 phase 2 on, the database becomes the source
+//! of truth and the server stops writing files.)
 //! Writes are serialized by one lock, so file operations never interleave.
 //!
 //! Before changing an item, the file is re-read from disk, so edits made by
@@ -59,6 +61,8 @@ pub struct Item {
     pub priority: Option<Priority>,
     pub due: Option<When>,
     pub scheduled: Option<When>,
+    /// Tasks: minutes.
+    pub duration: Option<u32>,
     pub completed: Option<When>,
     pub start: Option<When>,
     pub end: Option<When>,
@@ -101,6 +105,7 @@ impl Item {
             priority: if task { doc.priority } else { None },
             due: only(task, doc.due),
             scheduled: only(task, doc.scheduled),
+            duration: if task { doc.duration } else { None },
             completed: only(task, doc.completed),
             start: only(event, doc.start),
             end: only(event, doc.end),
@@ -166,14 +171,11 @@ pub struct Content {
 }
 
 impl Content {
-    /// Open the index and bring it up to date with the vault. Files without
-    /// an id (or with a copied one) get a new id written into their
-    /// frontmatter.
-    pub async fn open(vault: PathBuf, index_path: &Path) -> anyhow::Result<(Self, ScanReport)> {
-        let (index, fresh) = Index::open(index_path).await?;
-        if fresh {
-            info!("building the index from the vault (new sync epoch: devices will resync)");
-        }
+    /// Open the store in `pool` (already migrated) and bring it up to date
+    /// with the vault. Files without an id (or with a copied one) get a new id
+    /// written into their frontmatter.
+    pub async fn open(vault: PathBuf, pool: sqlx::PgPool) -> anyhow::Result<(Self, ScanReport)> {
+        let index = Index::open(pool).await?;
         let (changed, _) = broadcast::channel(256);
         let content = Self { vault, index, write_lock: Mutex::new(()), clock: Clock::new("server"), changed };
         let report = content.reconcile().await?;
@@ -600,6 +602,7 @@ fn changed_fields(old: &Item, new: &Item) -> Vec<&'static str> {
         ("priority", old.priority != new.priority),
         ("due", old.due != new.due),
         ("scheduled", old.scheduled != new.scheduled),
+        ("duration_minutes", old.duration != new.duration),
         ("completed", old.completed != new.completed),
         ("start", old.start != new.start),
         ("end", old.end != new.end),

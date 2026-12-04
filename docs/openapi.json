@@ -3028,6 +3028,16 @@
               }
             ]
           },
+          "duration_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "How long it takes, in minutes (1–10080).",
+            "maximum": 10080,
+            "minimum": 1
+          },
           "completed": {
             "oneOf": [
               {
@@ -3110,7 +3120,8 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -3138,7 +3149,8 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -4069,6 +4081,16 @@
                     }
                   ]
                 },
+                "duration_minutes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "u-int32",
+                  "description": "How long it takes, in minutes (1–10080). With a `scheduled` time it's\na block on the calendar; without one, an estimate. Missing: not set\n(apps pick their own default, e.g. 15).",
+                  "maximum": 10080,
+                  "minimum": 1
+                },
                 "completed": {
                   "oneOf": [
                     {
@@ -4550,7 +4572,8 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -4660,6 +4683,16 @@
                 "description": "When you plan to do it. A task shows up on this day, else on `due`."
               }
             ]
+          },
+          "duration_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "How long it takes, in minutes (1–10080). With a `scheduled` time it's\na block on the calendar; without one, an estimate. Missing: not set\n(apps pick their own default, e.g. 15).",
+            "maximum": 10080,
+            "minimum": 1
           },
           "completed": {
             "oneOf": [
@@ -4797,6 +4830,16 @@
               }
             ]
           },
+          "duration_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "How long it takes, in minutes (1–10080).",
+            "maximum": 10080,
+            "minimum": 1
+          },
           "completed": {
             "oneOf": [
               {
@@ -4844,7 +4887,8 @@
         ],
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "format": "uuid"
           },
           "username": {
             "type": "string"

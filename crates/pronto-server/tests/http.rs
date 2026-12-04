@@ -2,13 +2,15 @@
 
 mod common;
 
+use sqlx::PgPool;
+
 use axum::http::StatusCode;
 use common::TestServer;
 use pronto_server::config::SignupMode;
 use serde_json::{Value, json};
 
-async fn setup() -> (TestServer, String) {
-    let s = TestServer::start(SignupMode::Closed).await;
+async fn setup(pool: PgPool) -> (TestServer, String) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let token = s.signup("john").await;
     (s, token)
 }
@@ -23,9 +25,9 @@ fn quoted(etag: &str) -> String {
     format!("\"{etag}\"")
 }
 
-#[tokio::test]
-async fn items_carry_an_etag_in_body_and_header() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn items_carry_an_etag_in_body_and_header(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let task = create_task(&s, &t, "Water plants").await;
     let etag = task["etag"].as_str().unwrap();
     assert_eq!(etag.len(), 16);
@@ -43,9 +45,9 @@ async fn items_carry_an_etag_in_body_and_header() {
     assert_eq!(changed.header("etag"), Some(quoted(changed.body["etag"].as_str().unwrap()).as_str()));
 }
 
-#[tokio::test]
-async fn stale_if_match_is_rejected_instead_of_overwriting() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn stale_if_match_is_rejected_instead_of_overwriting(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let task = create_task(&s, &t, "Water plants").await;
     let url = format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
     let original = quoted(task["etag"].as_str().unwrap());
@@ -68,9 +70,9 @@ async fn stale_if_match_is_rejected_instead_of_overwriting() {
     assert_eq!(any.status, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn edits_made_in_other_tools_are_detected() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn edits_made_in_other_tools_are_detected(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let task = create_task(&s, &t, "Water plants").await;
     let url = format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
     let etag = quoted(task["etag"].as_str().unwrap());
@@ -89,9 +91,9 @@ async fn edits_made_in_other_tools_are_detected() {
     assert!(s.vault(path).exists(), "not deleted");
 }
 
-#[tokio::test]
-async fn delete_with_current_etag() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn delete_with_current_etag(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let task = create_task(&s, &t, "Water plants").await;
     let url = format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
     let etag = quoted(task["etag"].as_str().unwrap());
@@ -99,9 +101,9 @@ async fn delete_with_current_etag() {
     assert_eq!(res.status, StatusCode::NO_CONTENT);
 }
 
-#[tokio::test]
-async fn if_none_match_answers_304() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn if_none_match_answers_304(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let task = create_task(&s, &t, "Water plants").await;
     let url = format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
     let etag = quoted(task["etag"].as_str().unwrap());
@@ -115,9 +117,9 @@ async fn if_none_match_answers_304() {
     assert_eq!(changed.status, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn every_response_has_a_request_id() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn every_response_has_a_request_id(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let res = s.request("GET", "/api/v1/server", None, None).await;
     let id = res.header("x-request-id").expect("request id");
     assert_eq!(id.len(), 36, "a UUID: {id}");
@@ -131,9 +133,9 @@ async fn every_response_has_a_request_id() {
     assert!(res.header("x-request-id").is_some());
 }
 
-#[tokio::test]
-async fn security_headers() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn security_headers(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let res = s.request("GET", "/api/v1/server", None, None).await;
     assert_eq!(res.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(res.header("x-frame-options"), Some("DENY"));
@@ -141,9 +143,9 @@ async fn security_headers() {
     assert_eq!(res.header("cache-control"), Some("no-store"));
 }
 
-#[tokio::test]
-async fn responses_are_compressed_when_asked() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn responses_are_compressed_when_asked(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let res = s.send("GET", "/api/v1/openapi.json", None, None, &[("accept-encoding", "gzip")]).await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.header("content-encoding"), Some("gzip"));

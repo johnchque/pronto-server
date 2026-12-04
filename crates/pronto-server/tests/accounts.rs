@@ -2,14 +2,16 @@
 
 mod common;
 
+use sqlx::PgPool;
+
 use axum::http::StatusCode;
 use common::TestServer;
 use pronto_server::config::SignupMode;
 use serde_json::json;
 
-#[tokio::test]
-async fn first_signup_becomes_admin_and_closes_signup() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn first_signup_becomes_admin_and_closes_signup(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let info = s.request("GET", "/api/v1/server", None, None).await;
     assert_eq!(info.body["setup_required"], true);
     assert_eq!(info.body["signup"], "closed");
@@ -35,9 +37,9 @@ async fn first_signup_becomes_admin_and_closes_signup() {
     assert_eq!(res.body["error"]["code"], "signup_closed");
 }
 
-#[tokio::test]
-async fn open_signup_allows_more_users_but_not_more_admins() {
-    let s = TestServer::start(SignupMode::Open).await;
+#[sqlx::test]
+async fn open_signup_allows_more_users_but_not_more_admins(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Open).await;
     s.signup("john").await;
     let ana = s.signup("ana").await;
     assert_eq!(s.get("/api/v1/me", &ana).await.body["user"]["is_admin"], false);
@@ -47,9 +49,9 @@ async fn open_signup_allows_more_users_but_not_more_admins() {
     assert_eq!(res.body["error"]["code"], "username_taken");
 }
 
-#[tokio::test]
-async fn signup_creates_personal_space_on_disk() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn signup_creates_personal_space_on_disk(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let token = s.signup("john").await;
     assert!(s.dir.path().join("vault/john").is_dir());
 
@@ -62,23 +64,23 @@ async fn signup_creates_personal_space_on_disk() {
     assert_eq!(spaces[0]["personal"], true);
 }
 
-#[tokio::test]
-async fn existing_vault_folder_is_adopted() {
+#[sqlx::test]
+async fn existing_vault_folder_is_adopted(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let note = dir.path().join("vault/john/Ideas.md");
     std::fs::create_dir_all(note.parent().unwrap()).unwrap();
     std::fs::write(&note, "# My ideas\n").unwrap();
 
-    let s = TestServer::start_in(dir, SignupMode::Closed).await;
+    let s = TestServer::start_in(pool, dir, SignupMode::Closed).await;
     s.signup("john").await;
     // The content is kept; only an `id` was added so the note can be tracked.
     let text = std::fs::read_to_string(&note).unwrap();
     assert!(text.starts_with("---\nid: ") && text.ends_with("\n---\n# My ideas\n"), "{text}");
 }
 
-#[tokio::test]
-async fn validation_errors_are_json() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn validation_errors_are_json(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let cases = [
         (json!({ "username": "jo", "password": "password123" }), "invalid_username"),
         (json!({ "username": "../etc", "password": "password123" }), "invalid_username"),
@@ -94,9 +96,9 @@ async fn validation_errors_are_json() {
     assert_eq!((res.status, res.body["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("not_found")));
 }
 
-#[tokio::test]
-async fn login_and_token_auth() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn login_and_token_auth(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     s.signup("john").await;
 
     let bad = s.login("john", "wrong-password", "Phone").await;
@@ -115,9 +117,9 @@ async fn login_and_token_auth() {
     assert_eq!(s.get("/api/v1/me", "not-even-a-token").await.status, StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
-async fn devices_can_be_listed_and_revoked() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn devices_can_be_listed_and_revoked(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let mac = s.signup("john").await;
     let phone = s.login("john", "password123", "Pixel").await.body["token"].as_str().unwrap().to_owned();
 
@@ -140,9 +142,9 @@ async fn devices_can_be_listed_and_revoked() {
     assert_eq!(s.get("/api/v1/me", &mac).await.status, StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
-async fn users_cannot_touch_each_others_devices() {
-    let s = TestServer::start(SignupMode::Open).await;
+#[sqlx::test]
+async fn users_cannot_touch_each_others_devices(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Open).await;
     let john = s.signup("john").await;
     let ana = s.signup("ana").await;
     let ana_device = s.get("/api/v1/devices", &ana).await.body[0]["id"].as_str().unwrap().to_owned();
@@ -152,9 +154,9 @@ async fn users_cannot_touch_each_others_devices() {
     assert_eq!(s.get("/api/v1/me", &ana).await.status, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn changing_password_logs_out_other_devices() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn changing_password_logs_out_other_devices(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let mac = s.signup("john").await;
     let phone = s.login("john", "password123", "Pixel").await.body["token"].as_str().unwrap().to_owned();
 
@@ -181,9 +183,9 @@ async fn changing_password_logs_out_other_devices() {
     assert_eq!(s.login("john", "new-password-1", "x").await.status, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn admin_creates_accounts_for_others() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn admin_creates_accounts_for_others(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let admin = s.signup("john").await;
 
     let res = s
@@ -206,9 +208,9 @@ async fn admin_creates_accounts_for_others() {
     assert_eq!(users.as_array().unwrap().len(), 2);
 }
 
-#[tokio::test]
-async fn repeated_failed_logins_are_throttled() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn repeated_failed_logins_are_throttled(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     s.signup("john").await;
     for _ in 0..5 {
         assert_eq!(s.login("john", "wrong-password", "x").await.status, StatusCode::UNAUTHORIZED);
@@ -218,16 +220,16 @@ async fn repeated_failed_logins_are_throttled() {
     assert_eq!(res.body["error"]["code"], "too_many_attempts");
 }
 
-#[tokio::test]
-async fn data_survives_restart() {
+#[sqlx::test]
+async fn data_survives_restart(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
-    let s = TestServer::start_in(dir, SignupMode::Closed).await;
+    let s = TestServer::start_in(pool, dir, SignupMode::Closed).await;
     let token = s.signup("john").await;
-    let TestServer { app, dir } = s;
+    let TestServer { app, dir, pool, .. } = s;
     drop(app);
 
-    let s = TestServer::start_in(dir, SignupMode::Closed).await;
+    let s = TestServer::start_in(pool, dir, SignupMode::Closed).await;
     assert_eq!(s.dir.path(), path);
     assert_eq!(s.get("/api/v1/me", &token).await.status, StatusCode::OK);
 }

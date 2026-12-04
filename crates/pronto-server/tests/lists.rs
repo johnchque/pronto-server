@@ -4,13 +4,15 @@
 
 mod common;
 
+use sqlx::PgPool;
+
 use axum::http::StatusCode;
 use common::TestServer;
 use pronto_server::config::SignupMode;
 use serde_json::{Value, json};
 
-async fn setup() -> (TestServer, String) {
-    let s = TestServer::start(SignupMode::Open).await;
+async fn setup(pool: PgPool) -> (TestServer, String) {
+    let s = TestServer::start(pool, SignupMode::Open).await;
     let token = s.signup("john").await;
     (s, token)
 }
@@ -25,9 +27,9 @@ fn titles(page: &Value) -> Vec<&str> {
     page["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap()).collect()
 }
 
-#[tokio::test]
-async fn today_is_a_date_bound() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn today_is_a_date_bound(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     create(&s, &t, "tasks", json!({ "title": "Pay rent", "due": "2026-12-05" })).await;
     create(&s, &t, "tasks", json!({ "title": "Late report", "due": "2026-12-01" })).await;
     create(&s, &t, "tasks", json!({ "title": "Next week", "due": "2026-12-12" })).await;
@@ -48,9 +50,9 @@ async fn today_is_a_date_bound() {
     assert_eq!(bad.body["error"]["code"], "invalid_timezone");
 }
 
-#[tokio::test]
-async fn absolute_times_use_the_viewers_zone() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn absolute_times_use_the_viewers_zone(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     create(&s, &t, "tasks", json!({ "title": "Late night", "due": "2026-12-04T23:30:00Z" })).await;
     let berlin = s.get("/api/v1/tasks?date_from=2026-12-05&date_to=2026-12-05&tz=Europe/Berlin", &t).await.body;
     assert_eq!(titles(&berlin), ["Late night"]);
@@ -58,9 +60,9 @@ async fn absolute_times_use_the_viewers_zone() {
     assert!(titles(&utc).is_empty());
 }
 
-#[tokio::test]
-async fn whats_due_this_week_is_one_request() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn whats_due_this_week_is_one_request(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     create(&s, &t, "tasks", json!({ "title": "Monday", "due": "2026-12-07" })).await;
     create(&s, &t, "tasks", json!({ "title": "Friday", "due": "2026-12-11T17:00" })).await;
     create(&s, &t, "tasks", json!({ "title": "Way later", "due": "2027-01-15" })).await;
@@ -68,9 +70,9 @@ async fn whats_due_this_week_is_one_request() {
     assert_eq!(titles(&week), ["Monday", "Friday"]);
 }
 
-#[tokio::test]
-async fn inbox_is_a_filter() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn inbox_is_a_filter(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let p = create(&s, &t, "projects", json!({ "title": "Work" })).await;
     create(&s, &t, "tasks", json!({ "title": "Captured" })).await;
     create(&s, &t, "tasks", json!({ "title": "Filed", "project_id": p["id"] })).await;
@@ -80,9 +82,9 @@ async fn inbox_is_a_filter() {
     assert_eq!(titles(&s.get("/api/v1/tasks?status=todo&project_id=none", &t).await.body), ["Captured"]);
 }
 
-#[tokio::test]
-async fn project_sections() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn project_sections(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let p = create(&s, &t, "projects", json!({ "title": "Move flat", "sections": ["Packing", "Admin"] })).await;
     let pid = p["id"].as_str().unwrap();
     assert!(s.read("john/move-flat/_project.md").contains("sections:\n- Packing\n- Admin\n"));
@@ -99,9 +101,9 @@ async fn project_sections() {
     assert_eq!(reordered.body["sections"], json!(["Admin", "Packing"]));
 }
 
-#[tokio::test]
-async fn task_filters_and_sorting() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn task_filters_and_sorting(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     let parent = create(&s, &t, "tasks", json!({ "title": "Plan party", "tags": ["Home"] })).await;
     create(&s, &t, "tasks", json!({ "title": "Invite people", "parent_id": parent["id"], "priority": "urgent" })).await;
     create(&s, &t, "tasks", json!({ "title": "Groceries", "tags": ["home", "errands"], "priority": "low" })).await;
@@ -122,9 +124,9 @@ async fn task_filters_and_sorting() {
     );
 }
 
-#[tokio::test]
-async fn pagination() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn pagination(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     for n in 1..=5 {
         create(&s, &t, "notes", json!({ "title": format!("Note {n}") })).await;
     }
@@ -148,18 +150,18 @@ async fn pagination() {
     assert_eq!(s.get("/api/v1/notes?limit=0", &t).await.status, StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
-async fn bodies_on_request() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn bodies_on_request(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     create(&s, &t, "notes", json!({ "title": "Recipe", "body": "Flour, water.\n" })).await;
     assert!(s.get("/api/v1/notes", &t).await.body["items"][0].get("body").is_none());
     let with = s.get("/api/v1/notes?include=body", &t).await.body;
     assert_eq!(with["items"][0]["body"], "Flour, water.\n");
 }
 
-#[tokio::test]
-async fn search_finds_titles_bodies_and_tags() {
-    let (s, t) = setup().await;
+#[sqlx::test]
+async fn search_finds_titles_bodies_and_tags(pool: PgPool) {
+    let (s, t) = setup(pool).await;
     create(
         &s,
         &t,
@@ -187,7 +189,9 @@ async fn search_finds_titles_bodies_and_tags() {
     assert_eq!(hit_titles(&hits), ["Book flights", "Renew passport"], "prefix; title matches rank first");
     assert_eq!(hits[0]["item"]["kind"], "task");
     assert_eq!(hits[0]["item"]["status"], "todo", "typed: task fields are there");
-    assert_eq!(hits[1]["snippet"], "Needed before the <mark>flight</mark>.");
+    // An excerpt of the body with the match marked (punctuation at the edges
+    // may be left out).
+    assert!(hits[1]["snippet"].as_str().unwrap().starts_with("Needed before the <mark>flight</mark>"), "{hits}");
 
     assert_eq!(hit_titles(&search("travel").await), ["Book flights"]);
     assert_eq!(hit_titles(&search("pasteis%20river").await), ["Café recommendations"]);
@@ -199,9 +203,9 @@ async fn search_finds_titles_bodies_and_tags() {
     }
 }
 
-#[tokio::test]
-async fn search_follows_changes_and_permissions() {
-    let (s, john) = setup().await;
+#[sqlx::test]
+async fn search_follows_changes_and_permissions(pool: PgPool) {
+    let (s, john) = setup(pool).await;
     let ana = s.signup("ana").await;
     let note = create(&s, &john, "notes", json!({ "title": "Birthday gift ideas" })).await;
     let url = format!("/api/v1/notes/{}", note["id"].as_str().unwrap());

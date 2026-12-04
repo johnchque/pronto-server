@@ -19,8 +19,9 @@ in the same commit.
    - Unknown frontmatter properties are kept verbatim.
 4. **Re-read before you write.** Every change re-reads the file from disk
    first, so edits made in Obsidian or a text editor survive.
-5. **Before 1.0, schemas change without migrations** (see ARCHITECTURE.md).
-   From 1.0 on, every `pronto.db` change is a new numbered migration.
+5. **Before 1.0, schemas change without migrations** (see ARCHITECTURE.md):
+   `migrations/0001_init.sql` is edited in place. From 1.0 on, every schema
+   change is a new numbered migration.
 
 ## Code layout
 
@@ -30,9 +31,10 @@ crates/pronto-vault    the file format: parse/write Markdown, scan, names, atomi
 crates/pronto-server
   src/api/             HTTP only: auth, parameters, access checks, mapping errors.
                        Never touches the file system.
-  src/content/         the rules: writes files, keeps index.db in sync. Knows nothing
-                       about HTTP.
-  src/accounts.rs      pronto.db queries (users, devices, spaces)
+  src/content/         the rules: writes files, keeps the item store in Postgres in
+                       sync. Knows nothing about HTTP.
+  src/accounts.rs      account queries (users, devices, spaces)
+  migrations/          the database schema
   tests/               integration tests through HTTP
 ```
 
@@ -89,6 +91,10 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
   Every operation has a tag; protected ones declare `security(("token" = []))`.
 - After API changes, refresh the spec with
   `UPDATE_OPENAPI=1 cargo test --test openapi`. CI fails if it's stale.
+- **Apps are built from [CLIENT_GUIDE.md](CLIENT_GUIDE.md) in separate
+  projects.** Any change to how the API behaves (endpoints, fields, error
+  codes, sync rules) updates that guide in the same change, including an
+  entry under its *Changes* heading.
 
 ## Server code
 
@@ -100,17 +106,25 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 - **Writes take `Content::write_lock`.**
 - **File writes go through `pronto_vault::fs::write_atomic`:** write a
   temporary file, then rename it over the real one.
-- **`index.db`:**
-  - The schema is in `content/index.rs`, with typed columns.
+- **The database (Postgres):**
+  - The schema is in `migrations/0001_init.sql`, with typed columns
+    (`uuid`, `timestamptz`, `text[]`, `jsonb`). Item dates stay `text`
+    in their written form, since a date or floating time isn't an instant.
   - `CHECK` constraints enforce what applies to each kind.
   - `Item::new` empties fields that don't apply to the item's kind.
+  - Values are always bound (`$1`, `push_bind`). SQL built at runtime may
+    only combine constants from the same file, and is marked with
+    `AssertSqlSafe`.
+  - Transactions that log a change start with `Index::begin_write`, which
+    takes the change-log advisory lock before a sequence number is drawn.
+    Otherwise numbers can commit out of order and pulls would skip changes.
 - **Every write is a sync change.** Public `Content` methods take the lock
   and call the `*_inner` methods, which stamp field clocks (with the server
   clock, or the device's time for pushed mutations) and notify listeners.
   `Index::upsert`, `delete`, `delete_under` and `move_dir` log the change in
   the same transaction. Never write items to the index any other way.
-- **Changing the index schema** means bumping `SCHEMA_VERSION` in
-  `content/index.rs` (the index is rebuilt; devices do one full sync).
+- **Changing the schema** before 1.0 means editing `0001_init.sql`; existing
+  development databases are dropped and recreated.
 - **Validation errors** are `ContentError::invalid("code", "message")`, which
   the API turns into 400 with that code.
 - **Logging:**
@@ -125,7 +139,9 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 ## Tests
 
 - **Test behaviour through HTTP**, using `tests/common` (`TestServer`), and
-  check the files on disk where relevant. Pure logic, such as the format and
+  check the files on disk where relevant. Tests are `#[sqlx::test]`
+  functions: each gets a fresh database (`pool: PgPool`) on the Postgres in
+  `DATABASE_URL` (start it with `docker compose -f compose.dev.yaml up -d`). Pure logic, such as the format and
   the date rules, gets unit tests next to the code.
 - **Every bug fix gets a test** that fails without the fix.
 - **Before calling something done**, run what CI runs:
@@ -148,9 +164,8 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 3. `content/mod.rs`: the `Item` field, and `Item::new`, which keeps it only
    for the kinds it applies to.
 4. `content/index.rs`:
-   - the column and a `CHECK` for other kinds
-   - `Row`, `into_item`, `insert`
-   - bump `SCHEMA_VERSION`
+   - the column and a `CHECK` for other kinds, in `migrations/0001_init.sql`
+   - `Row`, `into_item`, `upsert_row`
 5. `content/patch.rs`: the `ItemPatch` field, `apply` with `check_kind`,
    and sync: add it to `FIELDS`, `ItemPatch::fields` and `drop_field`;
    in `content/mod.rs`, to `changed_fields`.

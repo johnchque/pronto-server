@@ -117,16 +117,18 @@ async fn scoped_spaces(
     auth: &AuthUser,
     space_id: Option<&str>,
 ) -> ApiResult<(Vec<SpaceAccess>, Vec<String>)> {
-    let spaces = accounts::list_spaces(&state.db, &auth.user.id).await?;
+    let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     let folders = match space_id {
-        Some(id) => vec![spaces.iter().find(|s| s.id == id).ok_or_else(ApiError::not_found)?.folder.clone()],
+        Some(id) => {
+            vec![spaces.iter().find(|s| s.id.to_string() == id).ok_or_else(ApiError::not_found)?.folder.clone()]
+        }
         None => spaces.iter().map(|s| s.folder.clone()).collect(),
     };
     Ok((spaces, folders))
 }
 
 fn space_id_of(item: &Item, spaces: &[SpaceAccess]) -> Option<String> {
-    spaces.iter().find(|s| s.folder == item.space).map(|s| s.id.clone())
+    spaces.iter().find(|s| s.folder == item.space).map(|s| s.id.to_string())
 }
 
 /// Turn stored items into API resources (dropping any outside the spaces).
@@ -141,7 +143,7 @@ async fn accessible<R: Resource>(
     id: Uuid,
     with_body: bool,
 ) -> ApiResult<(Item, Vec<SpaceAccess>)> {
-    let spaces = accounts::list_spaces(&state.db, &auth.user.id).await?;
+    let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     let item = state.content.get(id, with_body).await?.ok_or_else(ApiError::not_found)?;
     if item.kind != R::KIND || !spaces.iter().any(|s| s.folder == item.space) {
         return Err(ApiError::not_found());
@@ -187,9 +189,9 @@ async fn create_one<R: Resource>(
     space_id: Option<String>,
     patch: ItemPatch,
 ) -> ApiResult<Response> {
-    let spaces = accounts::list_spaces(&state.db, &auth.user.id).await?;
+    let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     let space = match (&space_id, patch.project_id) {
-        (Some(id), _) => spaces.iter().find(|s| &s.id == id).ok_or_else(ApiError::not_found)?,
+        (Some(id), _) => spaces.iter().find(|s| s.id.to_string() == *id).ok_or_else(ApiError::not_found)?,
         (None, Some(Some(project_id))) => {
             let project = state.content.get(project_id, false).await?;
             project

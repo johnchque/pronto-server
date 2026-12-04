@@ -58,6 +58,7 @@ status: todo
 priority: high
 due: 2026-12-05
 scheduled: 2026-12-04T09:00
+duration: 1h30m
 tags:
   - errands
 created: 2026-12-02T22:40:00Z
@@ -88,6 +89,7 @@ Bring the insurance card.
 | `priority`  | task            | `urgent` · `high` · `medium` · `low`. Missing → none.     |
 | `due`       | task            | deadline (date or datetime)                               |
 | `scheduled` | task            | when you plan to work on it (date or datetime)            |
+| `duration`  | task            | how long it takes: `45m`, `2h`, `1h30m` (a plain number means minutes; at most one week). With a `scheduled` time it's a block in the calendar; without one, an estimate. Missing → not set; nothing is written by default. |
 | `completed` | task            | when it was done or cancelled                             |
 | `repeat`    | task, event     | iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`              |
 | `parent`    | task            | `id` of the parent task (subtasks)                        |

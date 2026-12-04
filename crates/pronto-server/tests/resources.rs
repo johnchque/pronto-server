@@ -3,13 +3,15 @@
 
 mod common;
 
+use sqlx::PgPool;
+
 use axum::http::StatusCode;
 use common::TestServer;
 use pronto_server::config::SignupMode;
 use serde_json::{Value, json};
 
-async fn server_with_user() -> (TestServer, String) {
-    let s = TestServer::start(SignupMode::Open).await;
+async fn server_with_user(pool: PgPool) -> (TestServer, String) {
+    let s = TestServer::start(pool, SignupMode::Open).await;
     let token = s.signup("john").await;
     (s, token)
 }
@@ -33,9 +35,9 @@ fn titles(page: &Value) -> Vec<&str> {
     page["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap()).collect()
 }
 
-#[tokio::test]
-async fn task_without_project_goes_to_inbox() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn task_without_project_goes_to_inbox(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let task = create(
         &s,
         &t,
@@ -62,9 +64,9 @@ async fn task_without_project_goes_to_inbox() {
     assert_eq!(got.body["body"], "Oat milk.\n");
 }
 
-#[tokio::test]
-async fn projects_are_slug_folders_with_a_project_file() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn projects_are_slug_folders_with_a_project_file(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let work = create(&s, &t, "projects", json!({ "title": "Work", "color": "#E44232", "body": "Overview." })).await;
     assert_eq!(work["path"], "john/work/_project.md");
     assert_eq!(work["title"], "Work");
@@ -107,9 +109,9 @@ async fn projects_are_slug_folders_with_a_project_file() {
     assert_eq!(titles(&s.get("/api/v1/projects?project_id=none", &t).await.body), ["Work", "Work"]);
 }
 
-#[tokio::test]
-async fn rename_handles_unsafe_titles_and_collisions() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn rename_handles_unsafe_titles_and_collisions(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let a = create(&s, &t, "notes", json!({ "title": "Plan" })).await;
     let b = create(&s, &t, "notes", json!({ "title": "Plan" })).await;
     assert_eq!(b["path"], "john/Inbox/Plan (2).md");
@@ -128,9 +130,9 @@ async fn rename_handles_unsafe_titles_and_collisions() {
     assert!(!s.read("john/Inbox/Goals.md").contains("title:"));
 }
 
-#[tokio::test]
-async fn completing_and_reopening_tasks() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn completing_and_reopening_tasks(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let task = create(&s, &t, "tasks", json!({ "title": "Call dentist" })).await;
 
     let done = s.patch(&url("tasks", &task), &t, json!({ "status": "done" })).await.body;
@@ -143,9 +145,39 @@ async fn completing_and_reopening_tasks() {
     assert_eq!(reopened["completed"], Value::Null);
 }
 
-#[tokio::test]
-async fn moving_items_between_projects() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn task_duration(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
+    let task = create(
+        &s,
+        &t,
+        "tasks",
+        json!({ "title": "Write report", "scheduled": "2026-12-04T09:00", "duration_minutes": 90 }),
+    )
+    .await;
+    assert_eq!(task["duration_minutes"], 90);
+    let path = "john/Inbox/Write report.md";
+    assert!(s.read(path).contains("scheduled: 2026-12-04T09:00\nduration: 1h30m\n"), "{}", s.read(path));
+
+    let res = s.patch(&url("tasks", &task), &t, json!({ "duration_minutes": 45 })).await;
+    assert_eq!(res.body["duration_minutes"], 45);
+    assert!(s.read(path).contains("duration: 45m\n"));
+
+    // Not set is not a default: nothing is written.
+    let res = s.patch(&url("tasks", &task), &t, json!({ "duration_minutes": null })).await;
+    assert_eq!(res.body["duration_minutes"], Value::Null);
+    assert!(!s.read(path).contains("duration"));
+
+    // Hand-written forms are understood.
+    let edited = s.read(path).replacen("type: task\n", "type: task\nduration: 2h 15m\n", 1);
+    std::fs::write(s.vault(path), &edited).unwrap();
+    let res = s.patch(&url("tasks", &task), &t, json!({ "priority": "high" })).await;
+    assert_eq!(res.body["duration_minutes"], 135);
+}
+
+#[sqlx::test]
+async fn moving_items_between_projects(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let home = create(&s, &t, "projects", json!({ "title": "Home" })).await;
     let task = create(&s, &t, "tasks", json!({ "title": "Fix sink" })).await;
 
@@ -160,9 +192,9 @@ async fn moving_items_between_projects() {
     assert_eq!(titles(&s.get("/api/v1/tasks?project_id=none", &t).await.body), ["Fix sink"]);
 }
 
-#[tokio::test]
-async fn renaming_a_project_keeps_its_folder() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn renaming_a_project_keeps_its_folder(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let trip = create(&s, &t, "projects", json!({ "title": "Trip to Lisbon" })).await;
     let task = create(&s, &t, "tasks", json!({ "title": "Book flights", "project_id": id(&trip) })).await;
 
@@ -176,9 +208,9 @@ async fn renaming_a_project_keeps_its_folder() {
     assert_eq!(colored["title"], "Portugal 2027");
 }
 
-#[tokio::test]
-async fn nesting_projects_moves_their_folders() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn nesting_projects_moves_their_folders(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let work = create(&s, &t, "projects", json!({ "title": "Work" })).await;
     let task = create(&s, &t, "tasks", json!({ "title": "Report", "project_id": id(&work) })).await;
     let clients = create(&s, &t, "projects", json!({ "title": "Clients" })).await;
@@ -199,16 +231,16 @@ async fn nesting_projects_moves_their_folders() {
     assert_eq!(top["project_id"], Value::Null);
 
     // Everything is still consistent after a restart (index rebuilt from disk).
-    let s = TestServer::start_in(s.dir, SignupMode::Open).await;
+    let s = s.restart().await;
     let task_again = s.get(&url("tasks", &task), &t).await.body;
     assert_eq!(task_again["path"], "john/work-2/Report.md");
     assert_eq!(task_again["project_id"], id(&work));
     assert_eq!(s.get(&url("projects", &work), &t).await.body["title"], "Work");
 }
 
-#[tokio::test]
-async fn subtasks_live_with_their_parent() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn subtasks_live_with_their_parent(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let home = create(&s, &t, "projects", json!({ "title": "Home" })).await;
     let parent = create(&s, &t, "tasks", json!({ "title": "Move flat", "project_id": id(&home) })).await;
     let child = create(&s, &t, "tasks", json!({ "title": "Pack books", "parent_id": id(&parent) })).await;
@@ -223,9 +255,9 @@ async fn subtasks_live_with_their_parent() {
     assert_eq!(res.body["error"]["code"], "invalid_parent");
 }
 
-#[tokio::test]
-async fn delete_moves_to_trash() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn delete_moves_to_trash(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let note = create(&s, &t, "notes", json!({ "title": "Old idea" })).await;
     let proj = create(&s, &t, "projects", json!({ "title": "Side project" })).await;
     let inner = create(&s, &t, "tasks", json!({ "title": "Ship", "project_id": id(&proj) })).await;
@@ -240,9 +272,9 @@ async fn delete_moves_to_trash() {
     assert!(titles(&s.get("/api/v1/tasks", &t).await.body).is_empty());
 }
 
-#[tokio::test]
-async fn deleting_a_task_trashes_its_subtasks() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn deleting_a_task_trashes_its_subtasks(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let parent = create(&s, &t, "tasks", json!({ "title": "Plan party" })).await;
     let child = create(&s, &t, "tasks", json!({ "title": "Invite people", "parent_id": id(&parent) })).await;
     create(&s, &t, "tasks", json!({ "title": "Send cards", "parent_id": id(&child) })).await;
@@ -255,9 +287,9 @@ async fn deleting_a_task_trashes_its_subtasks() {
     }
 }
 
-#[tokio::test]
-async fn kinds_have_their_own_urls() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn kinds_have_their_own_urls(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let task = create(&s, &t, "tasks", json!({ "title": "A task" })).await;
     for collection in ["notes", "events", "projects"] {
         let wrong = format!("/api/v1/{collection}/{}", id(&task));
@@ -268,9 +300,9 @@ async fn kinds_have_their_own_urls() {
     assert!(titles(&s.get("/api/v1/notes", &t).await.body).is_empty());
 }
 
-#[tokio::test]
-async fn other_users_items_are_invisible() {
-    let (s, john) = server_with_user().await;
+#[sqlx::test]
+async fn other_users_items_are_invisible(pool: PgPool) {
+    let (s, john) = server_with_user(pool).await;
     let ana = s.signup("ana").await;
     let secret = create(&s, &john, "notes", json!({ "title": "Surprise party" })).await;
 
@@ -288,9 +320,9 @@ async fn other_users_items_are_invisible() {
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
-async fn validation() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn validation(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let cases = [
         ("tasks", json!({}), "invalid_body"),
         ("tasks", json!({ "title": "   " }), "title_required"),
@@ -299,6 +331,11 @@ async fn validation() {
         ("tasks", json!({ "title": "x", "duedate": "2026-12-05" }), "invalid_body"),
         ("tasks", json!({ "title": "x", "priority": "p1" }), "invalid_body"),
         ("tasks", json!({ "title": "x", "repeat": "weekly" }), "invalid_repeat"),
+        ("tasks", json!({ "title": "x", "duration_minutes": 0 }), "invalid_duration"),
+        ("tasks", json!({ "title": "x", "duration_minutes": 10081 }), "invalid_duration"),
+        ("tasks", json!({ "title": "x", "duration_minutes": -5 }), "invalid_body"),
+        ("tasks", json!({ "title": "x", "duration_minutes": "45m" }), "invalid_body"),
+        ("events", json!({ "title": "x", "start": "2026-12-05", "duration_minutes": 30 }), "invalid_body"),
         ("tasks", json!({ "title": "x", "extra": { "due": "x" } }), "reserved_property"),
         ("events", json!({ "title": "Party" }), "start_required"),
         ("notes", json!({ "title": "x", "due": "2026-12-05" }), "invalid_body"),
@@ -325,8 +362,8 @@ async fn validation() {
     assert_eq!(titles(&s.get("/api/v1/events", &t).await.body), ["Party"]);
 }
 
-#[tokio::test]
-async fn existing_files_are_indexed_and_given_ids() {
+#[sqlx::test]
+async fn existing_files_are_indexed_and_given_ids(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("vault/john");
     std::fs::create_dir_all(vault.join("Garden")).unwrap();
@@ -342,7 +379,7 @@ async fn existing_files_are_indexed_and_given_ids() {
     std::fs::write(vault.join("Odd note.md"), "---\ndue: 2026-10-01\n---\n").unwrap();
     std::fs::write(vault.join("Broken event.md"), "---\ntype: event\n---\n").unwrap();
 
-    let s = TestServer::start_in(dir, SignupMode::Open).await;
+    let s = TestServer::start_in(pool, dir, SignupMode::Open).await;
     let t = s.signup("john").await;
 
     let tasks = s.get("/api/v1/tasks?sort=title", &t).await.body;
@@ -366,8 +403,8 @@ async fn existing_files_are_indexed_and_given_ids() {
     assert_eq!(s.read("john/Loose thought.md"), format!("---\nid: {}\n---\nJust text.\n", id(loose)));
 }
 
-#[tokio::test]
-async fn copied_files_get_their_own_id() {
+#[sqlx::test]
+async fn copied_files_get_their_own_id(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
     let vault = dir.path().join("vault/john");
     std::fs::create_dir_all(&vault).unwrap();
@@ -375,7 +412,7 @@ async fn copied_files_get_their_own_id() {
     std::fs::write(vault.join("A.md"), format!("---\nid: {shared}\n---\n")).unwrap();
     std::fs::write(vault.join("A copy.md"), format!("---\nid: {shared}\n---\n")).unwrap();
 
-    let s = TestServer::start_in(dir, SignupMode::Open).await;
+    let s = TestServer::start_in(pool, dir, SignupMode::Open).await;
     let t = s.signup("john").await;
     let notes = s.get("/api/v1/notes", &t).await.body;
     let ids: Vec<_> = notes["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_owned()).collect();
@@ -384,9 +421,9 @@ async fn copied_files_get_their_own_id() {
     assert!(s.read("john/A.md").contains(shared), "the first file keeps the id");
 }
 
-#[tokio::test]
-async fn edits_made_outside_pronto_survive_an_update() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn edits_made_outside_pronto_survive_an_update(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let task = create(&s, &t, "tasks", json!({ "title": "Write report" })).await;
 
     let path = "john/Inbox/Write report.md";
@@ -401,9 +438,9 @@ async fn edits_made_outside_pronto_survive_an_update() {
     assert!(file.contains("priority: urgent\n") && file.contains("reviewer: ana\n"), "{file}");
 }
 
-#[tokio::test]
-async fn broken_files_are_left_alone() {
-    let (s, t) = server_with_user().await;
+#[sqlx::test]
+async fn broken_files_are_left_alone(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
     let task = create(&s, &t, "tasks", json!({ "title": "Fragile" })).await;
     let path = "john/Inbox/Fragile.md";
     std::fs::write(s.vault(path), "---\ntitle: [unclosed\n---\n").unwrap();

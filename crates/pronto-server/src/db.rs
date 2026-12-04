@@ -1,35 +1,30 @@
-//! SQLite connection setup.
+//! Postgres connection setup.
 
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 
-/// Open (creating if needed) the accounts database and apply migrations.
-pub async fn open_accounts(path: &Path) -> anyhow::Result<SqlitePool> {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true)
-        // WAL: readers don't block the writer; safe with `synchronous = NORMAL`.
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(5));
-    let pool = SqlitePoolOptions::new()
-        .max_connections(8)
-        .connect_with(options)
+use crate::config::Config;
+
+/// Connect to the database. Migrations are applied separately ([`migrate`]).
+pub async fn connect(config: &Config) -> anyhow::Result<PgPool> {
+    PgPoolOptions::new()
+        .max_connections(config.database_max_connections)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect(&config.database_url)
         .await
-        .with_context(|| format!("opening {}", path.display()))?;
+        .context("connecting to the database (PRONTO_DATABASE_URL)")
+}
+
+/// Bring the schema up to date. sqlx holds an advisory lock while it
+/// migrates, so several servers starting at once don't race.
+pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
     // Before 1.0 the schema is edited in place instead of migrated (see
-    // docs/ARCHITECTURE.md), so an older pronto.db may not match.
-    sqlx::migrate!("./migrations").run(&pool).await.with_context(|| {
-        format!(
-            "setting up the accounts database {}. If it was created by an earlier pre-1.0 version of Pronto, \
-             its schema may have changed: delete it and sign up again (your vault is not affected)",
-            path.display()
-        )
-    })?;
-    Ok(pool)
+    // docs/CONVENTIONS.md), so a database made by an older build may not match.
+    sqlx::migrate!("./migrations").run(pool).await.context(
+        "setting up the database schema. If the database was created by an earlier pre-1.0 version of \
+         Pronto, its schema may have changed: drop and recreate the database (your vault is not affected)",
+    )
 }

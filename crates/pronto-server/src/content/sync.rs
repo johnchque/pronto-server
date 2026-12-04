@@ -93,7 +93,7 @@ impl Content {
     /// which case nothing is recorded and the device should retry.
     pub async fn apply_mutation(
         &self,
-        device_id: &str,
+        device_id: Uuid,
         device_name: &str,
         spaces: &[String],
         m: Mutation,
@@ -231,7 +231,7 @@ impl Content {
         Ok(self.index.max_seq().await?)
     }
 
-    pub async fn last_mutation_id(&self, device_id: &str) -> Result<i64> {
+    pub async fn last_mutation_id(&self, device_id: Uuid) -> Result<i64> {
         Ok(self.index.last_mutation_id(device_id).await?)
     }
 

@@ -14,22 +14,29 @@ and roadmap, and [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) for the file forma
 
 ## Run
 
+Pronto needs Postgres (17 or newer). `compose.yaml` runs both:
+
 ```sh
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env   # once
 docker compose up --build
 curl localhost:8080/api/v1/server
 ```
 
-Or without Docker:
+Or without Docker for Pronto itself, using the development database:
 
 ```sh
-cargo run -p pronto-server          # data goes to ./data
+docker compose -f compose.dev.yaml up -d            # Postgres on localhost:5433
+PRONTO_DATABASE_URL=postgres://pronto:pronto@localhost:5433/pronto \
+  cargo run -p pronto-server                        # vault goes to ./data
 ```
 
-| Variable          | Default        |                                   |
-|-------------------|----------------|-----------------------------------|
-| `PRONTO_DATA_DIR` | `./data`       | holds `vault/` and the databases  |
-| `PRONTO_BIND`     | `0.0.0.0:8080` | listen address                    |
-| `PRONTO_SIGNUP`   | `closed`       | `closed`: only the first user (admin) signs up; `open`: anyone |
+| Variable                          | Default        |                                   |
+|-----------------------------------|----------------|-----------------------------------|
+| `PRONTO_DATABASE_URL`             | (required)     | Postgres URL; add `?sslmode=verify-full` for a managed database |
+| `PRONTO_DATABASE_MAX_CONNECTIONS` | `5`            | connection pool size              |
+| `PRONTO_DATA_DIR`                 | `./data`       | holds `vault/`                    |
+| `PRONTO_BIND`                     | `0.0.0.0:8080` | listen address                    |
+| `PRONTO_SIGNUP`                   | `closed`       | `closed`: only the first user (admin) signs up; `open`: anyone |
 
 ## API (v1)
 
@@ -58,7 +65,7 @@ Errors look like `{"error": {"code": "…", "message": "…"}}`.
 A session is `{token, device, user}`. The token is shown only once.
 
 Each resource has its own type: a **Task** has `status`, `priority`, `due`,
-`scheduled`, `completed`, `parent_id`; an **Event** has `start` (required),
+`scheduled`, `duration_minutes`, `completed`, `parent_id`; an **Event** has `start` (required),
 `end`, `timezone`, `location`; a **Project** has `color` and `sections`; a
 **Note** has neither. All have `id`, `title`, `space_id`, `project_id`,
 `path`, `tags`, `extra` (your own properties), `etag` and `updated_at`.
@@ -130,6 +137,12 @@ cargo run -p pronto-server            # terminal 1
 node examples/showcase/serve.mjs      # terminal 2 → http://localhost:5173
 ```
 
+## Building an app
+
+Read [docs/CLIENT_GUIDE.md](docs/CLIENT_GUIDE.md): auth, data, lists,
+errors, and the sync algorithm step by step, with the exact types in
+[docs/openapi.json](docs/openapi.json).
+
 ## OpenAPI spec and generated clients
 
 The API is described by an OpenAPI 3.1 spec generated from the code:
@@ -160,12 +173,15 @@ Read [docs/CONVENTIONS.md](docs/CONVENTIONS.md) before changing code: it
 describes how the API, storage and tests are built here, with checklists.
 
 ```sh
+docker compose -f compose.dev.yaml up -d           # Postgres for the tests
 cargo test                                         # everything, incl. API tests
 cargo fmt --all && cargo clippy --all-targets -- -D warnings
 ```
 
-CI (`.github/workflows/ci.yml`) runs format, clippy and tests, then builds the
-Docker image and smoke-tests it.
+Each API test gets its own fresh database (`#[sqlx::test]`) on the server in
+`DATABASE_URL`, which `.cargo/config.toml` points at the development
+database. CI (`.github/workflows/ci.yml`) runs format, clippy and tests
+against Postgres 18 and 19, then builds the Docker image and smoke-tests it.
 
 | Crate                  | What it does                                         |
 |------------------------|------------------------------------------------------|

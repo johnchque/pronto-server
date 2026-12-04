@@ -32,6 +32,8 @@ pub struct ItemPatch {
     #[serde(default, deserialize_with = "nullable")]
     pub scheduled: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
+    pub duration_minutes: Nullable<u32>,
+    #[serde(default, deserialize_with = "nullable")]
     pub completed: Nullable<When>,
     #[serde(default, deserialize_with = "nullable")]
     pub start: Nullable<When>,
@@ -65,6 +67,7 @@ pub const FIELDS: &[&str] = &[
     "priority",
     "due",
     "scheduled",
+    "duration_minutes",
     "completed",
     "start",
     "end",
@@ -91,6 +94,7 @@ impl ItemPatch {
             ("priority", self.priority.is_some()),
             ("due", self.due.is_some()),
             ("scheduled", self.scheduled.is_some()),
+            ("duration_minutes", self.duration_minutes.is_some()),
             ("completed", self.completed.is_some() || self.status.is_some()),
             ("start", self.start.is_some()),
             ("end", self.end.is_some()),
@@ -117,6 +121,7 @@ impl ItemPatch {
             "priority" => self.priority = None,
             "due" => self.due = None,
             "scheduled" => self.scheduled = None,
+            "duration_minutes" => self.duration_minutes = None,
             "completed" => self.completed = None,
             "start" => self.start = None,
             "end" => self.end = None,
@@ -177,6 +182,16 @@ pub fn apply(doc: &mut Document, p: &ItemPatch) -> Result<(), ContentError> {
     if let Some(v) = &p.scheduled {
         check_kind(kind, "scheduled", &[Task])?;
         doc.scheduled = *v;
+    }
+    if let Some(v) = &p.duration_minutes {
+        check_kind(kind, "duration_minutes", &[Task])?;
+        if v.is_some_and(|m| !(1..=pronto_vault::duration::MAX_MINUTES).contains(&m)) {
+            return Err(ContentError::invalid(
+                "invalid_duration",
+                "`duration_minutes` must be between 1 and 10080 (one week).",
+            ));
+        }
+        doc.duration = *v;
     }
     if let Some(v) = &p.parent_id {
         check_kind(kind, "parent_id", &[Task])?;
@@ -296,7 +311,7 @@ mod tests {
     fn fields_and_drop_field_cover_every_field() {
         let all = patch(serde_json::json!({
             "title": "t", "body": "b", "project_id": null, "parent_id": null, "section": "s", "status": "done",
-            "priority": "low", "due": null, "scheduled": null, "completed": null, "start": null, "end": null,
+            "priority": "low", "due": null, "scheduled": null, "duration_minutes": null, "completed": null, "start": null, "end": null,
             "timezone": null, "location": null, "repeat": null, "color": null, "sections": [], "tags": [], "extra": {}
         }));
         assert_eq!(all.fields(), FIELDS);

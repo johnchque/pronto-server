@@ -1,3 +1,5 @@
 /target
 /data
 .DS_Store
+# Secrets for compose.yaml (e.g. POSTGRES_PASSWORD)
+.env

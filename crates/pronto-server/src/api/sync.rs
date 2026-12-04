@@ -73,7 +73,7 @@ fn spaces_fingerprint(folders: &[String]) -> String {
 }
 
 async fn user_spaces(state: &AppState, auth: &AuthUser) -> ApiResult<(Vec<SpaceAccess>, Vec<String>)> {
-    let spaces = accounts::list_spaces(&state.db, &auth.user.id).await?;
+    let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     let folders = spaces.iter().map(|s| s.folder.clone()).collect();
     Ok((spaces, folders))
 }
@@ -155,14 +155,14 @@ pub async fn pull(
     let page = &changes[..changes.len().min(limit as usize)];
     let last_seq = page.last().map_or(after.unwrap_or(0), |(c, _)| c.seq);
 
-    let space_ids: HashMap<&str, &str> = spaces.iter().map(|s| (s.folder.as_str(), s.id.as_str())).collect();
+    let space_ids: HashMap<&str, String> = spaces.iter().map(|s| (s.folder.as_str(), s.id.to_string())).collect();
     let mut changed = Vec::new();
     let mut deleted = Vec::new();
     for (change, item) in page {
         match item {
             Some(item) => {
                 if let Some(space_id) = space_ids.get(item.space.as_str()) {
-                    changed.push(AnyItem::build(item.clone(), (*space_id).to_owned()));
+                    changed.push(AnyItem::build(item.clone(), space_id.clone()));
                 }
             }
             // On a full sync the device starts empty: tombstones are noise.
@@ -177,7 +177,7 @@ pub async fn pull(
         deleted,
         cursor: Cursor { epoch, seq: last_seq, spaces: fingerprint }.encode(),
         has_more,
-        last_mutation_id: state.content.last_mutation_id(&auth.device_id).await?,
+        last_mutation_id: state.content.last_mutation_id(auth.device_id).await?,
         clock: state.content.now(),
     }))
 }
@@ -277,7 +277,7 @@ pub async fn push(
     }
     let (spaces, folders) = user_spaces(&state, &auth).await?;
     let device_name =
-        accounts::device_name(&state.db, &auth.device_id).await?.unwrap_or_else(|| "another device".into());
+        accounts::device_name(&state.db, auth.device_id).await?.unwrap_or_else(|| "another device".into());
 
     let mut results = Vec::with_capacity(req.mutations.len());
     for raw in req.mutations {
@@ -291,7 +291,7 @@ pub async fn push(
                 error: Some(error.into_detail()),
             },
             Ok(m) => {
-                let outcome = state.content.apply_mutation(&auth.device_id, &device_name, &folders, m).await?;
+                let outcome = state.content.apply_mutation(auth.device_id, &device_name, &folders, m).await?;
                 MutationResult {
                     id,
                     status: match outcome.status {
@@ -312,7 +312,7 @@ pub async fn push(
     }
     Ok(Json(PushResponse {
         results,
-        last_mutation_id: state.content.last_mutation_id(&auth.device_id).await?,
+        last_mutation_id: state.content.last_mutation_id(auth.device_id).await?,
         clock: state.content.now(),
     }))
 }
@@ -356,7 +356,9 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
     // project's, else the personal space.
     let space = match raw.op {
         MutationOp::Create => Some(match (&space_id, patch.project_id) {
-            (Some(id), _) => spaces.iter().find(|s| &s.id == id).ok_or_else(ApiError::not_found)?.folder.clone(),
+            (Some(id), _) => {
+                spaces.iter().find(|s| s.id.to_string() == *id).ok_or_else(ApiError::not_found)?.folder.clone()
+            }
             (None, Some(Some(project_id))) => {
                 let project = state.content.get(project_id, false).await?;
                 project
@@ -407,7 +409,7 @@ pub async fn events(
     auth: AuthUser,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let (spaces, _) = user_spaces(&state, &auth).await?;
-    let space_ids: HashMap<String, String> = spaces.into_iter().map(|s| (s.folder, s.id)).collect();
+    let space_ids: HashMap<String, String> = spaces.into_iter().map(|s| (s.folder, s.id.to_string())).collect();
     let rx = state.content.subscribe();
     let stream = stream::unfold((rx, space_ids), |(mut rx, space_ids)| async move {
         loop {

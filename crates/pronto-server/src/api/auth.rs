@@ -66,7 +66,7 @@ pub async fn signup(
     .await
     .map_err(create_user_error)?;
 
-    let (device, token) = accounts::create_device(&state.db, &user.id, &device_name).await?;
+    let (device, token) = accounts::create_device(&state.db, user.id, &device_name).await?;
     tracing::info!(username = %user.username, admin = user.is_admin, "user signed up");
     Ok((StatusCode::CREATED, Json(Session { token, device, user })))
 }
@@ -87,14 +87,14 @@ pub async fn login(State(state): State<Arc<AppState>>, Json(req): Json<LoginRequ
     };
     state.login_limiter.record_success(&username);
 
-    let (device, token) = accounts::create_device(&state.db, &user.id, &device_name).await?;
+    let (device, token) = accounts::create_device(&state.db, user.id, &device_name).await?;
     Ok(Json(Session { token, device, user }))
 }
 
 /// `POST /api/v1/auth/logout`: revokes the token used for this request.
 #[utoipa::path(post, path = "/auth/logout", tag = "auth", operation_id = "logout", security(("token" = [])), responses((status = 204, description = "Token revoked"), (status = 401, description = "Missing or invalid token", body = ErrorBody)))]
 pub async fn logout(State(state): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<StatusCode> {
-    accounts::delete_device(&state.db, &auth.user.id, &auth.device_id).await?;
+    accounts::delete_device(&state.db, auth.user.id, auth.device_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -26,18 +26,22 @@ How to build on this design day to day: [CONVENTIONS.md](CONVENTIONS.md).
     john/                a space (personal space of user "john")
     ana/
     john-and-ana/        a shared space
-  pronto.db              accounts: users, password hashes, device tokens,
-                         spaces + memberships, invites. Back this up.
-  index.db               search index, list queries, sync log and clocks. Kept
-                         across restarts and reconciled with vault/ on start;
-                         if deleted → rebuilt, and devices do one full sync.
+Postgres (PRONTO_DATABASE_URL)
+  accounts               users, password hashes, device tokens, spaces +
+                         memberships. Back this up.
+  items, search          a queryable copy of the vault, kept across restarts
+                         and reconciled with vault/ on start
+  sync                   change log, field clocks, per-device state
 ```
 
 | Store       | Holds                                  | Lose it?                        |
 |-------------|----------------------------------------|---------------------------------|
 | `vault/`    | all content                            | data loss                       |
-| `pronto.db` | who can log in and who sees which space| users re-register, re-share     |
-| `index.db`  | derived index + sync bookkeeping       | nothing; clients do a full sync |
+| Postgres    | accounts, item copy, sync bookkeeping  | users re-register; devices do a full sync |
+
+> **M6.5 in progress** ([plan](M6.5_DATABASE.md)): Postgres replaced the two
+> SQLite files (phase 1). In phase 2 the database becomes the source of
+> truth, the server stops writing files, and the files live on the devices.
 
 Rule: **if a piece of content isn't in the vault, it's cache.**
 
@@ -63,7 +67,7 @@ Everything is a Markdown file with frontmatter. See `VAULT_FORMAT.md`.
   That file holds the project's metadata and its body is the overview doc.
   Folders are named with a slug set once at creation, so renaming a project
   never moves files. Projects nest by nesting folders.
-- **task**: something to do (status, due, scheduled, priority, repeat, subtasks).
+- **task**: something to do (status, due, scheduled, duration, priority, repeat, subtasks).
 - **event**: something that happens at a time (start, end, location).
 - **note**: any other Markdown: docs, meeting notes, references. A file with no
   frontmatter is a note, so anything you drop into the vault just works.
@@ -120,8 +124,8 @@ clocks (`content/hlc.rs`):
 - **Delete wins**: edits to a deleted item are dropped and its id isn't
   reused. The file stays in `.trash/`.
 
-**Restarts**: `index.db` (with the change log, clocks and per-device state)
-survives restarts. On start, the server compares it with the vault and turns
+**Restarts**: the database (with the change log, clocks and per-device
+state) survives restarts. On start, the server compares it with the vault and turns
 every difference (files edited, added, moved or removed while it was off)
 into changes devices will pull.
 
@@ -144,12 +148,11 @@ moves, the sync log). The API and the storage are shaped independently.
 
 Until version 1.0 is tagged, database schemas change without migrations:
 
-- `index.db`'s schema lives in code with a version number
-  (`SCHEMA_VERSION`). Changing the schema means bumping it: the index is then
-  rebuilt from the vault with a new sync epoch, and devices do one full sync.
-- `pronto.db` has a single setup file (`migrations/0001_accounts.sql`) that is
+- The database has a single setup file (`migrations/0001_init.sql`) that is
   edited in place. If it changes, the server refuses to start with a message
-  to delete `pronto.db` and sign up again. The vault is never affected.
+  to drop and recreate the database. The vault is never affected.
+- A recreated or restored database has a new sync *epoch*, so devices do one
+  full sync.
 
 From 1.0 on, every schema change ships as a new, numbered migration.
 
@@ -194,7 +197,8 @@ Each milestone ends with something usable and tested.
 | # | Milestone | Done when |
 |---|-----------|-----------|
 | M5 | ✅ Sync: persistent index reconciled on start, change log, per-field clocks (HLC), pull/push, conflict copies for text, SSE events | Offline edits on two devices merge correctly |
-| M6 | First client (Android or macOS) on top of M1–M5 | Daily use on one device + web/curl |
+| M6 | ✅ First client (Android or macOS) on top of M1–M5 | Daily use on one device + web/curl |
+| M6.5 | Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Plan: [M6.5_DATABASE.md](M6.5_DATABASE.md) | Two devices sync with no files on the server |
 | M7 | Sharing: shared spaces, invites, move project between spaces | Your partner edits a shared project |
 
 ### Phase 3: file over app, fully

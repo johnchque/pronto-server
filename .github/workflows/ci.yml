@@ -10,8 +10,29 @@ env:
 
 jobs:
   check:
-    name: Format, lint, test
+    name: Format, lint, test (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 18: the default (compose.yaml, managed providers). 19: the newest.
+        postgres: ["18", "19"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_USER: pronto
+          POSTGRES_PASSWORD: pronto
+          POSTGRES_DB: pronto
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pronto"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      # Each test creates its own database on this server.
+      DATABASE_URL: postgres://pronto:pronto@localhost:5432/pronto
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -42,7 +63,12 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Smoke test
         run: |
-          docker run -d --name pronto -p 8080:8080 pronto:ci
+          docker network create pronto
+          docker run -d --name db --network pronto -e POSTGRES_USER=pronto -e POSTGRES_PASSWORD=pronto \
+            --health-cmd "pg_isready -U pronto" --health-interval 1s postgres:18-alpine
+          until [ "$(docker inspect -f '{{.State.Health.Status}}' db)" = healthy ]; do sleep 1; done
+          docker run -d --name pronto --network pronto -p 8080:8080 \
+            -e PRONTO_DATABASE_URL=postgres://pronto:pronto@db/pronto pronto:ci
           curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 localhost:8080/healthz
           curl --fail --silent localhost:8080/api/v1/server
           curl --fail --silent localhost:8080/api/v1/openapi.json > /dev/null

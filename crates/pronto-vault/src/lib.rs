@@ -12,6 +12,7 @@
 //! It has no knowledge of users, HTTP or databases.
 
 pub mod document;
+pub mod duration;
 pub mod fs;
 pub mod scan;
 pub mod title;

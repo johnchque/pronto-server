@@ -24,7 +24,7 @@ pub struct Me {
 /// `GET /api/v1/me`
 #[utoipa::path(get, path = "/me", tag = "account", operation_id = "getMe", security(("token" = [])), responses((status = 200, body = Me), (status = 401, description = "Missing or invalid token", body = ErrorBody)))]
 pub async fn me(State(state): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Me>> {
-    let spaces = accounts::list_spaces(&state.db, &auth.user.id).await?;
+    let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     Ok(Json(Me { user: auth.user, spaces }))
 }
 
@@ -46,13 +46,13 @@ pub async fn change_password(
         return Err(ApiError::forbidden("invalid_credentials", "Current password is wrong."));
     }
     let hash = authn::hash_password(req.new_password).await?;
-    accounts::change_password(&state.db, &auth.user.id, &hash, &auth.device_id).await?;
+    accounts::change_password(&state.db, auth.user.id, &hash, auth.device_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct DeviceView {
-    id: String,
+    id: uuid::Uuid,
     name: String,
     created_at: DateTime<Utc>,
     last_seen_at: Option<DateTime<Utc>>,
@@ -63,7 +63,7 @@ pub struct DeviceView {
 /// `GET /api/v1/devices`
 #[utoipa::path(get, path = "/devices", tag = "account", operation_id = "listDevices", security(("token" = [])), responses((status = 200, body = Vec<DeviceView>), (status = 401, description = "Missing or invalid token", body = ErrorBody)))]
 pub async fn list_devices(State(state): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Json<Vec<DeviceView>>> {
-    let devices = accounts::list_devices(&state.db, &auth.user.id).await?;
+    let devices = accounts::list_devices(&state.db, auth.user.id).await?;
     Ok(Json(
         devices
             .into_iter()
@@ -85,7 +85,9 @@ pub async fn revoke_device(
     auth: AuthUser,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    if accounts::delete_device(&state.db, &auth.user.id, &id).await? {
+    // A malformed id can't be one of your devices: 404, like any other.
+    let Ok(id) = id.parse() else { return Err(ApiError::not_found()) };
+    if accounts::delete_device(&state.db, auth.user.id, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found())

@@ -1,0 +1,22 @@
+# Postgres for development and tests: `docker compose -f compose.dev.yaml up -d`.
+# Port 5433 so it doesn't clash with a Postgres already running on 5432.
+# Tests use it through DATABASE_URL (set in .cargo/config.toml); each test
+# gets its own throwaway database on it.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: pronto
+      POSTGRES_PASSWORD: pronto
+      POSTGRES_DB: pronto
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pronto-dev-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pronto"]
+      interval: 2s
+      retries: 15
+
+volumes:
+  pronto-dev-pg:

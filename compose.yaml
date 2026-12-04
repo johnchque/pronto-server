@@ -1,16 +1,39 @@
+# Pronto with its database. Set a real password in a `.env` file next to this
+# file (POSTGRES_PASSWORD=...) before the first start; see README.
 services:
   pronto:
     build: .
     image: pronto:dev
     ports:
       - "8080:8080"
+    environment:
+      PRONTO_DATABASE_URL: postgres://pronto:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres/pronto
     volumes:
       - pronto-data:/data
       # To see/edit the vault directly on the host instead, use a folder
       # and run as your own user (find it with `id -u` / `id -g`):
       # - ./data:/data
     # user: "1000:1000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: pronto
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: pronto
+    volumes:
+      # Postgres 18+ images keep their data in a versioned folder under this path.
+      - pronto-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pronto"]
+      interval: 5s
+      retries: 10
     restart: unless-stopped
 
 volumes:
   pronto-data:
+  pronto-db:

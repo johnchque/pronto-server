@@ -79,7 +79,7 @@ pub fn token_hash(token: &str) -> Vec<u8> {
 /// handler argument to require authentication.
 pub struct AuthUser {
     pub user: User,
-    pub device_id: String,
+    pub device_id: uuid::Uuid,
 }
 
 impl FromRequestParts<Arc<AppState>> for AuthUser {

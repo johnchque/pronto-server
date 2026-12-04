@@ -1,0 +1,5 @@
+[env]
+# The development database from compose.dev.yaml. Tests (`#[sqlx::test]`)
+# create a fresh database per test on this server. An exported DATABASE_URL
+# (e.g. in CI) takes precedence.
+DATABASE_URL = { value = "postgres://pronto:pronto@127.0.0.1:5433/pronto", force = false }

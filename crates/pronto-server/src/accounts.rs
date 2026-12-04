@@ -1,17 +1,17 @@
-//! Queries on the accounts database (`pronto.db`).
+//! Account queries: users, devices, spaces.
 
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth;
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct User {
-    pub id: String,
+    pub id: Uuid,
     pub username: String,
     pub display_name: String,
     #[serde(skip)]
@@ -22,7 +22,7 @@ pub struct User {
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Device {
-    pub id: String,
+    pub id: Uuid,
     pub name: String,
     pub created_at: DateTime<Utc>,
     pub last_seen_at: Option<DateTime<Utc>>,
@@ -30,7 +30,7 @@ pub struct Device {
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct SpaceAccess {
-    pub id: String,
+    pub id: Uuid,
     pub name: String,
     /// The top-level vault folder.
     pub folder: String,
@@ -58,34 +58,40 @@ impl<E: Into<anyhow::Error>> From<E> for CreateUserError {
     }
 }
 
-pub async fn user_count(db: &SqlitePool) -> sqlx::Result<i64> {
+/// Advisory lock key for creating users (any constant unique in the app).
+const CREATE_USER_LOCK: i64 = 0x7072_6f6e_746f_0001;
+
+pub async fn user_count(db: &PgPool) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(db).await
 }
 
 /// Create a user and their personal space (`vault/<username>/`).
 ///
 /// The first user ever created becomes admin. With `only_if_first`, creation
-/// fails unless there are no users yet; the check and the insert are one SQL
-/// statement, so two simultaneous first signups can't both win.
+/// fails unless there are no users yet; account creation is serialized by an
+/// advisory lock, so two simultaneous first signups can't both win.
 ///
 /// An existing folder with the user's name is adopted as their personal
 /// space, so you can bring a vault you already have.
 pub async fn create_user(
-    db: &SqlitePool,
+    db: &PgPool,
     vault_dir: &Path,
     new: NewUser,
     only_if_first: bool,
 ) -> Result<User, CreateUserError> {
-    let user_id = Uuid::now_v7().to_string();
+    let user_id = Uuid::now_v7();
     let now = Utc::now();
     let mut tx = db.begin().await?;
+    // Serialize account creation, so two simultaneous "first" signups can't
+    // both see an empty table and both become admin.
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(CREATE_USER_LOCK).execute(&mut *tx).await?;
 
     let inserted = sqlx::query(
         "INSERT INTO users (id, username, display_name, password_hash, is_admin, created_at)
-         SELECT ?1, ?2, ?3, ?4, NOT EXISTS (SELECT 1 FROM users), ?5
-         WHERE NOT ?6 OR NOT EXISTS (SELECT 1 FROM users)",
+         SELECT $1, $2, $3, $4, NOT EXISTS (SELECT 1 FROM users), $5
+         WHERE NOT $6 OR NOT EXISTS (SELECT 1 FROM users)",
     )
-    .bind(&user_id)
+    .bind(user_id)
     .bind(&new.username)
     .bind(&new.display_name)
     .bind(&new.password_hash)
@@ -98,19 +104,19 @@ pub async fn create_user(
         return Err(CreateUserError::NotFirstUser);
     }
 
-    let space_id = Uuid::now_v7().to_string();
-    sqlx::query("INSERT INTO spaces (id, folder, name, personal_of, created_at) VALUES (?1, ?2, ?3, ?4, ?5)")
-        .bind(&space_id)
+    let space_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO spaces (id, folder, name, personal_of, created_at) VALUES ($1, $2, $3, $4, $5)")
+        .bind(space_id)
         .bind(&new.username)
         .bind(&new.display_name)
-        .bind(&user_id)
+        .bind(user_id)
         .bind(now)
         .execute(&mut *tx)
         .await
         .map_err(unique_violation_as_taken)?;
-    sqlx::query("INSERT INTO space_members (space_id, user_id, role) VALUES (?1, ?2, 'owner')")
-        .bind(&space_id)
-        .bind(&user_id)
+    sqlx::query("INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(space_id)
+        .bind(user_id)
         .execute(&mut *tx)
         .await?;
 
@@ -120,7 +126,7 @@ pub async fn create_user(
     tokio::fs::create_dir_all(&folder).await?;
     tx.commit().await?;
 
-    Ok(find_user(db, &user_id).await?.expect("user was just created"))
+    Ok(find_user(db, user_id).await?.expect("user was just created"))
 }
 
 fn unique_violation_as_taken(e: sqlx::Error) -> CreateUserError {
@@ -130,28 +136,28 @@ fn unique_violation_as_taken(e: sqlx::Error) -> CreateUserError {
     }
 }
 
-pub async fn find_user(db: &SqlitePool, id: &str) -> sqlx::Result<Option<User>> {
-    sqlx::query_as("SELECT * FROM users WHERE id = ?").bind(id).fetch_optional(db).await
+pub async fn find_user(db: &PgPool, id: Uuid) -> sqlx::Result<Option<User>> {
+    sqlx::query_as("SELECT * FROM users WHERE id = $1").bind(id).fetch_optional(db).await
 }
 
-pub async fn find_user_by_username(db: &SqlitePool, username: &str) -> sqlx::Result<Option<User>> {
-    sqlx::query_as("SELECT * FROM users WHERE username = ?").bind(username).fetch_optional(db).await
+pub async fn find_user_by_username(db: &PgPool, username: &str) -> sqlx::Result<Option<User>> {
+    sqlx::query_as("SELECT * FROM users WHERE username = $1").bind(username).fetch_optional(db).await
 }
 
-pub async fn list_users(db: &SqlitePool) -> sqlx::Result<Vec<User>> {
+pub async fn list_users(db: &PgPool) -> sqlx::Result<Vec<User>> {
     sqlx::query_as("SELECT * FROM users ORDER BY created_at").fetch_all(db).await
 }
 
 /// Register a new device for `user_id`. Returns the device and its token; the
 /// token is not stored and can't be retrieved again.
-pub async fn create_device(db: &SqlitePool, user_id: &str, name: &str) -> anyhow::Result<(Device, String)> {
+pub async fn create_device(db: &PgPool, user_id: Uuid, name: &str) -> anyhow::Result<(Device, String)> {
     let token = auth::new_token()?;
     let device: Device = sqlx::query_as(
         "INSERT INTO devices (id, user_id, name, token_hash, created_at, last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+         VALUES ($1, $2, $3, $4, $5, $5)
          RETURNING id, name, created_at, last_seen_at",
     )
-    .bind(Uuid::now_v7().to_string())
+    .bind(Uuid::now_v7())
     .bind(user_id)
     .bind(name)
     .bind(auth::token_hash(&token))
@@ -163,21 +169,21 @@ pub async fn create_device(db: &SqlitePool, user_id: &str, name: &str) -> anyhow
 
 /// Resolve a token hash to its user and device, and note the device as seen
 /// (at most once a minute, to avoid a write on every request).
-pub async fn authenticate(db: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<Option<(User, String)>> {
-    let Some((device_id,)): Option<(String,)> =
-        sqlx::query_as("SELECT id FROM devices WHERE token_hash = ?").bind(token_hash).fetch_optional(db).await?
+pub async fn authenticate(db: &PgPool, token_hash: &[u8]) -> sqlx::Result<Option<(User, Uuid)>> {
+    let Some((device_id,)): Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM devices WHERE token_hash = $1").bind(token_hash).fetch_optional(db).await?
     else {
         return Ok(None);
     };
-    let user: User = sqlx::query_as("SELECT u.* FROM users u JOIN devices d ON d.user_id = u.id WHERE d.id = ?")
-        .bind(&device_id)
+    let user: User = sqlx::query_as("SELECT u.* FROM users u JOIN devices d ON d.user_id = u.id WHERE d.id = $1")
+        .bind(device_id)
         .fetch_one(db)
         .await?;
 
     let now = Utc::now();
-    sqlx::query("UPDATE devices SET last_seen_at = ?1 WHERE id = ?2 AND (last_seen_at IS NULL OR last_seen_at < ?3)")
+    sqlx::query("UPDATE devices SET last_seen_at = $1 WHERE id = $2 AND (last_seen_at IS NULL OR last_seen_at < $3)")
         .bind(now)
-        .bind(&device_id)
+        .bind(device_id)
         .bind(now - chrono::Duration::minutes(1))
         .execute(db)
         .await?;
@@ -185,20 +191,20 @@ pub async fn authenticate(db: &SqlitePool, token_hash: &[u8]) -> sqlx::Result<Op
 }
 
 /// A device's display name, e.g. for naming conflict copies.
-pub async fn device_name(db: &SqlitePool, device_id: &str) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT name FROM devices WHERE id = ?").bind(device_id).fetch_optional(db).await
+pub async fn device_name(db: &PgPool, device_id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT name FROM devices WHERE id = $1").bind(device_id).fetch_optional(db).await
 }
 
-pub async fn list_devices(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<Device>> {
-    sqlx::query_as("SELECT id, name, created_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY created_at")
+pub async fn list_devices(db: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<Device>> {
+    sqlx::query_as("SELECT id, name, created_at, last_seen_at FROM devices WHERE user_id = $1 ORDER BY created_at")
         .bind(user_id)
         .fetch_all(db)
         .await
 }
 
 /// Revoke one of the user's devices. `false` if it doesn't exist or isn't theirs.
-pub async fn delete_device(db: &SqlitePool, user_id: &str, device_id: &str) -> sqlx::Result<bool> {
-    let result = sqlx::query("DELETE FROM devices WHERE id = ? AND user_id = ?")
+pub async fn delete_device(db: &PgPool, user_id: Uuid, device_id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM devices WHERE id = $1 AND user_id = $2")
         .bind(device_id)
         .bind(user_id)
         .execute(db)
@@ -207,14 +213,14 @@ pub async fn delete_device(db: &SqlitePool, user_id: &str, device_id: &str) -> s
 }
 
 /// Set a new password and log out every other device.
-pub async fn change_password(db: &SqlitePool, user_id: &str, new_hash: &str, keep_device: &str) -> sqlx::Result<()> {
+pub async fn change_password(db: &PgPool, user_id: Uuid, new_hash: &str, keep_device: Uuid) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
-    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
         .bind(new_hash)
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM devices WHERE user_id = ? AND id != ?")
+    sqlx::query("DELETE FROM devices WHERE user_id = $1 AND id <> $2")
         .bind(user_id)
         .bind(keep_device)
         .execute(&mut *tx)
@@ -222,11 +228,11 @@ pub async fn change_password(db: &SqlitePool, user_id: &str, new_hash: &str, kee
     tx.commit().await
 }
 
-pub async fn list_spaces(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<SpaceAccess>> {
+pub async fn list_spaces(db: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<SpaceAccess>> {
     sqlx::query_as(
         "SELECT s.id, s.name, s.folder, m.role, (s.personal_of IS NOT NULL AND s.personal_of = m.user_id) AS personal
          FROM spaces s JOIN space_members m ON m.space_id = s.id
-         WHERE m.user_id = ?
+         WHERE m.user_id = $1
          ORDER BY personal DESC, s.name",
     )
     .bind(user_id)
@@ -235,7 +241,7 @@ pub async fn list_spaces(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<Spa
 }
 
 /// Top-level vault folders that no space claims (e.g. copied in by hand).
-pub async fn unclaimed_folders(db: &SqlitePool, folders: &[String]) -> sqlx::Result<Vec<String>> {
+pub async fn unclaimed_folders(db: &PgPool, folders: &[String]) -> sqlx::Result<Vec<String>> {
     let claimed: Vec<String> = sqlx::query_scalar("SELECT folder FROM spaces").fetch_all(db).await?;
     Ok(folders.iter().filter(|f| !claimed.contains(f)).cloned().collect())
 }

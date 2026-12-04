@@ -3,6 +3,8 @@
 
 mod common;
 
+use sqlx::PgPool;
+
 use std::path::PathBuf;
 
 use common::TestServer;
@@ -30,9 +32,9 @@ fn committed_spec_is_up_to_date() {
     );
 }
 
-#[tokio::test]
-async fn server_serves_the_same_spec() {
-    let s = TestServer::start(SignupMode::Closed).await;
+#[sqlx::test]
+async fn server_serves_the_same_spec(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let res = s.request("GET", "/api/v1/openapi.json", None, None).await;
     assert_eq!(res.status, 200);
     let expected: serde_json::Value = serde_json::from_str(&current_spec()).unwrap();

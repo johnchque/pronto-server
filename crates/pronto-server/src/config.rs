@@ -1,10 +1,12 @@
 //! Configuration from environment variables (twelve-factor, Docker-friendly).
 //!
-//! | Variable          | Default        |                                          |
-//! |-------------------|----------------|------------------------------------------|
-//! | `PRONTO_DATA_DIR` | `./data`       | holds `vault/`, `pronto.db`, `index.db`  |
-//! | `PRONTO_BIND`     | `0.0.0.0:8080` | listen address                           |
-//! | `PRONTO_SIGNUP`   | `closed`       | `closed`: only the first user may sign up (and becomes admin); `open`: anyone may |
+//! | Variable                           | Default        |                                  |
+//! |------------------------------------|----------------|----------------------------------|
+//! | `PRONTO_DATABASE_URL`              | (required)     | Postgres URL, e.g. `postgres://pronto:secret@db/pronto`; add `?sslmode=verify-full` for a managed database |
+//! | `PRONTO_DATABASE_MAX_CONNECTIONS`  | `5`            | connection pool size (free plans allow few connections) |
+//! | `PRONTO_DATA_DIR`                  | `./data`       | holds `vault/`                   |
+//! | `PRONTO_BIND`                      | `0.0.0.0:8080` | listen address                   |
+//! | `PRONTO_SIGNUP`                    | `closed`       | `closed`: only the first user may sign up (and becomes admin); `open`: anyone may |
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -23,6 +25,8 @@ pub enum SignupMode {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub database_url: String,
+    pub database_max_connections: u32,
     pub data_dir: PathBuf,
     pub bind: SocketAddr,
     pub signup: SignupMode,
@@ -30,6 +34,17 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
+        let database_url = std::env::var("PRONTO_DATABASE_URL").context(
+            "PRONTO_DATABASE_URL must be set to a Postgres URL, e.g. postgres://pronto:secret@localhost/pronto",
+        )?;
+        let database_max_connections = match std::env::var("PRONTO_DATABASE_MAX_CONNECTIONS") {
+            Err(_) => 5,
+            Ok(n) => n
+                .parse()
+                .ok()
+                .filter(|n| *n > 0)
+                .context("PRONTO_DATABASE_MAX_CONNECTIONS must be a positive number")?,
+        };
         let data_dir = std::env::var_os("PRONTO_DATA_DIR").map_or_else(|| PathBuf::from("data"), PathBuf::from);
         let bind = std::env::var("PRONTO_BIND")
             .unwrap_or_else(|_| "0.0.0.0:8080".into())
@@ -40,18 +55,10 @@ impl Config {
             Ok("open") => SignupMode::Open,
             Ok(other) => bail!("PRONTO_SIGNUP must be `closed` or `open`, got {other:?}"),
         };
-        Ok(Self { data_dir, bind, signup })
+        Ok(Self { database_url, database_max_connections, data_dir, bind, signup })
     }
 
     pub fn vault_dir(&self) -> PathBuf {
         self.data_dir.join("vault")
-    }
-
-    pub fn accounts_db(&self) -> PathBuf {
-        self.data_dir.join("pronto.db")
-    }
-
-    pub fn index_db(&self) -> PathBuf {
-        self.data_dir.join("index.db")
     }
 }

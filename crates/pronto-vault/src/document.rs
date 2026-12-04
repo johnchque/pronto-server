@@ -109,6 +109,7 @@ pub const KNOWN_PROPERTIES: &[&str] = &[
     "priority",
     "due",
     "scheduled",
+    "duration",
     "start",
     "end",
     "timezone",
@@ -171,6 +172,8 @@ pub struct Document {
     pub priority: Option<Priority>,
     pub due: Option<When>,
     pub scheduled: Option<When>,
+    /// Tasks: how long the work takes, in minutes (`duration: 1h30m`).
+    pub duration: Option<u32>,
     pub start: Option<When>,
     pub end: Option<When>,
     pub timezone: Option<String>,
@@ -254,6 +257,7 @@ impl Document {
             priority: p.parsed("priority", |s| s.parse::<Priority>().ok()),
             due: p.when("due"),
             scheduled: p.when("scheduled"),
+            duration: p.parsed("duration", crate::duration::parse),
             start: p.when("start"),
             end: p.when("end"),
             timezone: p.string("timezone"),
@@ -292,6 +296,7 @@ impl Document {
         put("priority", self.priority.map(|v| s(&v)));
         put("due", self.due.map(|v| s(&v)));
         put("scheduled", self.scheduled.map(|v| s(&v)));
+        put("duration", self.duration.map(|v| Value::from(crate::duration::format(v))));
         put("start", self.start.map(|v| s(&v)));
         put("end", self.end.map(|v| s(&v)));
         put("timezone", self.timezone.as_ref().map(|v| s(v)));
@@ -454,6 +459,23 @@ Bring the insurance card.
     fn writing_is_byte_stable() {
         let d = Document::parse(TASK).unwrap().document;
         assert_eq!(d.to_markdown(), TASK);
+    }
+
+    #[test]
+    fn duration_reads_loosely_and_writes_short() {
+        let text = "---\ntype: task\nscheduled: 2026-12-04T09:00\nduration: 1h30m\n---\n";
+        let d = Document::parse(text).unwrap().document;
+        assert_eq!(d.duration, Some(90));
+        assert_eq!(d.to_markdown(), text);
+
+        let d = Document::parse("---\ntype: task\nduration: 45\n---\n").unwrap().document;
+        assert_eq!(d.duration, Some(45));
+        assert_eq!(d.to_markdown(), "---\ntype: task\nduration: 45m\n---\n");
+
+        let Parsed { document: d, warnings } = Document::parse("---\ntype: task\nduration: a while\n---\n").unwrap();
+        assert_eq!(d.duration, None);
+        assert_eq!(warnings.len(), 1);
+        assert!(d.to_markdown().contains("duration: a while"), "kept verbatim");
     }
 
     #[test]

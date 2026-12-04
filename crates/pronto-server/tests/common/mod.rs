@@ -1,4 +1,7 @@
 //! Test harness: a Pronto server in a temp folder, driven over HTTP.
+//!
+//! Tests are `#[sqlx::test]` functions: each gets a fresh database on the
+//! Postgres in `DATABASE_URL` (see `compose.dev.yaml`), passed in as a pool.
 #![allow(dead_code)]
 
 use std::path::PathBuf;
@@ -9,12 +12,15 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use pronto_server::config::{Config, SignupMode};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 pub struct TestServer {
     pub app: Router,
     pub dir: TempDir,
+    pub pool: PgPool,
+    pub signup: SignupMode,
 }
 
 pub struct Response {
@@ -30,19 +36,29 @@ impl Response {
 }
 
 impl TestServer {
-    pub async fn start(signup: SignupMode) -> Self {
+    pub async fn start(pool: PgPool, signup: SignupMode) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        Self::start_in(dir, signup).await
+        Self::start_in(pool, dir, signup).await
     }
 
-    pub async fn start_in(dir: TempDir, signup: SignupMode) -> Self {
-        let config = Config { data_dir: dir.path().to_path_buf(), bind: "127.0.0.1:0".parse().unwrap(), signup };
-        let app = pronto_server::build(config).await.unwrap();
-        Self { app, dir }
+    pub async fn start_in(pool: PgPool, dir: TempDir, signup: SignupMode) -> Self {
+        let app = app(pool.clone(), dir.path().to_path_buf(), signup).await;
+        Self { app, dir, pool, signup }
+    }
+
+    /// A second server instance on the same database and folder, as when
+    /// several servers run behind a load balancer.
+    pub async fn second_instance(&self) -> Router {
+        app(self.pool.clone(), self.dir.path().to_path_buf(), self.signup).await
+    }
+
+    /// Start a new server on the same database and folder, as after a restart.
+    pub async fn restart(self) -> Self {
+        Self::start_in(self.pool, self.dir, self.signup).await
     }
 
     pub async fn request(&self, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Response {
-        self.send(method, path, token, body, &[]).await
+        call(&self.app, method, path, token, body, &[]).await
     }
 
     /// Like `request`, with extra request headers.
@@ -54,24 +70,7 @@ impl TestServer {
         body: Option<Value>,
         headers: &[(&str, &str)],
     ) -> Response {
-        let mut req = Request::builder().method(method).uri(path);
-        for (name, value) in headers {
-            req = req.header(*name, *value);
-        }
-        if let Some(t) = token {
-            req = req.header("authorization", format!("Bearer {t}"));
-        }
-        let req = match body {
-            Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())),
-            None => req.body(Body::empty()),
-        }
-        .unwrap();
-        let res = self.app.clone().oneshot(req).await.unwrap();
-        let status = res.status();
-        let headers = res.headers().clone();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Response { status, headers, body }
+        call(&self.app, method, path, token, body, headers).await
     }
 
     pub async fn get(&self, path: &str, token: &str) -> Response {
@@ -115,4 +114,44 @@ impl TestServer {
         )
         .await
     }
+}
+
+async fn app(pool: PgPool, data_dir: PathBuf, signup: SignupMode) -> Router {
+    let config = Config {
+        database_url: String::new(),
+        database_max_connections: 5,
+        data_dir,
+        bind: "127.0.0.1:0".parse().unwrap(),
+        signup,
+    };
+    pronto_server::build_with(config, pool).await.unwrap()
+}
+
+/// Send a request to `app`.
+pub async fn call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Response {
+    let mut req = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Response { status, headers, body }
 }

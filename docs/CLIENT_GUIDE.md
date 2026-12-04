@@ -1,0 +1,314 @@
+# Client guide
+
+Everything an app (Android, macOS, web, CLI) needs to talk to a Pronto
+server correctly. The exact types are in [openapi.json](openapi.json); this
+guide explains how to *use* them. Server internals are in ARCHITECTURE.md;
+an app doesn't need them.
+
+> **Stability:** the API is pre-1.0 and can still change. Changes are listed
+> at the end of this file. `GET /api/v1/server` returns `api: 1`; a different
+> number means an incompatible server.
+
+## 1. Basics
+
+- **Base URL:** whatever the user types, e.g. `https://pronto.example.eu`.
+  Every path below is under `/api/v1`.
+- **JSON** everywhere, UTF-8. Send `content-type: application/json` with
+  bodies.
+- **Auth:** `Authorization: Bearer <token>` on every request except
+  `/server`, `/auth/signup` and `/auth/login`.
+- **Errors** always look like
+  `{"error": {"code": "invalid_credentials", "message": "…"}}`. Branch on
+  `code` (stable); show `message` only as a fallback (it may change).
+- **Request IDs:** every response has `x-request-id`. Send your own (e.g. a
+  UUID) to match app logs with server logs.
+- **Generate the client** from `openapi.json` instead of writing models by
+  hand, e.g. for Android:
+  ```sh
+  npx @openapitools/openapi-generator-cli generate -i openapi.json -g kotlin \
+    -o out --additional-properties=serializationLibrary=kotlinx_serialization,packageName=app.pronto.api
+  ```
+  For Swift, Apple's `swift-openapi-generator` works with the same file.
+
+| Status | Meaning | What the app should do |
+|---|---|---|
+| 400 | Invalid input (`invalid_body`, `invalid_query`, `title_required`, …) | Show the problem; don't retry unchanged |
+| 401 | Token missing, revoked or invalid | Go to login (the device was logged out) |
+| 403 | Not allowed (`admin_only`, `signup_closed`, wrong current password) | Explain |
+| 404 | Doesn't exist **or isn't yours** | Treat as gone |
+| 409 | `username_taken`; `file_unreadable` (the file was broken by hand) | Explain; for files, the user must fix the file |
+| 412 | `edit_conflict`: the item changed since you loaded it | Reload it, show the latest version |
+| 429 | `too_many_attempts` (login), with `Retry-After` seconds | Wait |
+| 5xx / network | Server or connection problem | Retry later; offline-first apps just keep queueing |
+
+## 2. Connecting and accounts
+
+1. `GET /server` → `{name: "pronto", version, api, signup, setup_required}`.
+   Check `name == "pronto"` and `api == 1`. If `setup_required`, offer to
+   create the first (admin) account.
+2. `POST /auth/signup` or `POST /auth/login` with
+   `{username, password, device_name}` → `{token, device, user}`.
+   - Use a recognizable `device_name` ("Pixel 9", "MacBook"). It appears in
+     the device list and in conflict copies.
+   - **The token is shown once.** Store it securely: Android Keystore /
+     EncryptedSharedPreferences, macOS Keychain.
+   - Rules: username 3–32 characters (`a-z 0-9 _ -`, lowercased); password
+     at least 8 characters.
+3. **One token = one device.** The device id (`device.id`) is your device's
+   identity for sync. Logging out (`POST /auth/logout`) revokes it; logging
+   in again creates a new device.
+4. `GET /me` → `{user, spaces}`. Each space is `{id, name, folder, role,
+   personal}`; your personal space comes first. Every item has a `space_id`.
+
+Other account endpoints: `GET /devices`, `DELETE /devices/{id}` (log a lost
+phone out), `POST /me/password` (logs out every other device), and
+`GET/POST /admin/users` for admins.
+
+## 3. The data
+
+Four kinds of item, each with its own endpoints and type:
+
+| Kind | Endpoints | Own fields |
+|---|---|---|
+| Project | `/projects` | `project_id` (parent project, for nesting), `color` (`#RRGGBB`), `sections` (ordered names) |
+| Task | `/tasks` | `project_id`, `parent_id` (subtasks), `section`, `status` (`todo`/`done`/`cancelled`), `priority` (`low`/`medium`/`high`/`urgent`), `due`, `scheduled`, `duration_minutes`, `completed`, `repeat` |
+| Event | `/events` | `project_id`, `section`, `start` (required), `end`, `timezone`, `location`, `repeat` |
+| Note | `/notes` | `project_id`, `section` |
+
+Every item also has `id` (UUID), `space_id`, `path` (its file, for display),
+`title`, `tags`, `extra` (custom properties, any JSON), `created`,
+`updated_at`, `etag`, and `body` (Markdown; only on single items, in sync,
+or with `include=body`).
+
+**Dates** (`due`, `scheduled`, `start`, …) are strings in one of three forms.
+Keep the form when you edit:
+
+| Form | Example | Meaning |
+|---|---|---|
+| Date | `2026-12-05` | All day |
+| Floating | `2026-12-05T09:00` | 09:00 wherever the user is (most tasks) |
+| Absolute | `2026-12-05T08:00:00Z`, `…+01:00` | An exact instant (shown in local time) |
+
+- **A task's date** is `scheduled` if set, else `due`. A task is *overdue*
+  when that date is before today.
+- **An event** covers every day from `start` to `end`, inclusive.
+- **A task's length** is `duration_minutes` (1–10080), optional. With a
+  `scheduled` time, draw the task from `scheduled` to `scheduled +
+  duration`; without a time it's an estimate. When it's `null`, use the app's
+  own default (e.g. 15 minutes) for display, and don't send that default
+  back: `null` means "not set". Tasks have no `end`; moving a task only
+  changes `scheduled`.
+
+**Rules the server enforces** (respond to the error codes):
+- `title` is required and at most 500 characters.
+- Events need a `start`.
+- `duration_minutes` is 1–10080 (`invalid_duration`).
+- `repeat` is an iCalendar RRULE like `FREQ=WEEKLY;BYDAY=MO`.
+- Subtasks' parents must be tasks, and cycles are rejected (`parent_cycle`,
+  `project_cycle`).
+- Unknown fields are rejected (`invalid_body`), so a typo never passes
+  silently.
+
+**Completing a task:** set `status: "done"`. The server stamps `completed`;
+setting `todo` clears it.
+
+**Deleting** moves the file to the trash (recoverable on disk). Deleting a
+project deletes everything in it; deleting a task deletes its subtasks.
+
+## 4. Reading: lists, filters, screens
+
+`GET /{collection}` returns `{items, next_cursor}`. Pass `next_cursor` back as
+`cursor` until it's `null` (`limit` 1–500, default 100).
+
+| Parameter | Collections | Notes |
+|---|---|---|
+| `space_id` | all | default: all your spaces |
+| `project_id` | all | an id, or `none` (no project; for projects: top level) |
+| `section` | tasks, events, notes | a name, or `none` |
+| `parent_id` | tasks | an id, or `none` (top-level tasks) |
+| `status`, `priority` | tasks | |
+| `tag` | all | case-insensitive, `#` optional |
+| `date_from`, `date_to` | tasks | by the task's date; undated tasks excluded |
+| `from`, `to` | events | events covering any day in the range |
+| `tz` | tasks, events | IANA zone (`Europe/Berlin`), **send the device's zone** |
+| `sort` | tasks: `date` (default), `priority`, `created`, `title`; notes: `title`, `updated` | |
+| `include=body` | all | add Markdown bodies |
+
+**The server returns lists; the app decides the screens:**
+
+| Screen | Requests |
+|---|---|
+| Inbox | `GET /tasks?status=todo&project_id=none` |
+| Today | `GET /tasks?status=todo&date_to=<today>&tz=<zone>`: split into overdue (date < today) and today; plus `GET /events?from=<today>&to=<today>&tz=<zone>` |
+| Upcoming (2 weeks) | tasks `status=todo&date_to=<today+13>`, events `from=<today>&to=<today+13>`, grouped by day |
+| Project page | `GET /projects/{id}` (overview in `body`), then tasks/events/notes/projects with `project_id={id}`; group by `section` in the order of `project.sections` (unlisted sections after, unsectioned first) |
+| Search | `GET /search?q=…` → `[{item, snippet}]`, where `item` has a `kind` field to pick the type and `snippet` marks matches with `<mark>…</mark>` |
+
+An **offline-first app runs these same queries on its local copy** (section
+5) and only uses the REST lists when it has no local data.
+
+## 5. Writing
+
+**Online (REST):**
+- `POST /{collection}` with `{title, …fields, space_id?}` creates an item.
+  Without `space_id` it goes to the project's space, else your personal
+  space.
+- `PATCH /{collection}/{id}` changes fields: absent fields are kept, `null`
+  clears.
+- `DELETE /{collection}/{id}` deletes.
+
+**Conflict safety:** single-item responses carry `ETag: "<etag>"` (also the
+`etag` field).
+- Send it back as `If-Match` on `PATCH`/`DELETE`. If someone changed the item
+  meanwhile (another device, or the file in Obsidian) you get
+  `412 edit_conflict` instead of overwriting their change: reload and show it.
+- `GET` with `If-None-Match` answers `304` when unchanged.
+
+**Offline-first apps write through sync instead** (next section), which
+merges instead of refusing.
+
+## 6. Sync (offline-first apps)
+
+The app keeps a full local copy, works offline, and syncs in the background.
+Three endpoints:
+
+- `GET /sync?cursor=&limit=` → `{reset, changed, deleted, cursor, has_more,
+  last_mutation_id, clock}`
+- `POST /sync` with `{mutations: [...]}` → `{results, last_mutation_id, clock}`
+- `GET /sync/events`: a Server-Sent Events stream; a `changes` event means
+  "pull now"
+
+### Local storage
+
+- **items:** the latest known server state of every item (any kind), keyed
+  by `id`, including `body` and `etag`. Your screens query this.
+- **outbox:** pending mutations, in order.
+- **sync state:** `cursor`, the next mutation id (starts at 1, per device,
+  never reused), your HLC state (`last_ms`, `counter`), and `seen` (the
+  server `clock` from the last pull).
+
+### Making an edit
+
+1. Apply it to local `items` right away, so the UI updates instantly.
+2. Append a mutation to the outbox:
+   ```json
+   { "id": 42, "op": "update", "kind": "task", "item_id": "…",
+     "at": "<hlc.now()>", "seen": "<last server clock>",
+     "fields": { "priority": "high" } }
+   ```
+   - `op`: `create` (fields as in `CreateTask` and the like, `title`
+     required; optional `space_id`), `update` (fields as in `TaskPatch`;
+     **only the fields the user changed**, because that's what lets
+     concurrent edits merge), or `delete` (no fields).
+   - New items get an id made on the device: **UUIDv7**.
+   - `at` is when the edit was made, from your hybrid logical clock (below),
+     not when it's sent.
+3. Trigger a sync (debounced, e.g. 1–2 s).
+
+### A sync round
+
+1. **Push** the outbox in order, at most 500 per request. Each mutation gets a
+   result:
+   - `applied`: written
+   - `partial`: some fields had newer edits; their names are in `ignored`
+   - `superseded`: every field had a newer edit, nothing written
+   - `deleted`: the item was deleted elsewhere; the delete wins
+   - `duplicate`: applied earlier (this was a retry)
+   - `rejected`: invalid, see `error`; log it and drop it, since the pull
+     brings the true state
+
+   On a network error or 5xx, keep everything and retry later: pushing again
+   is safe.
+2. **Pull** with your cursor, repeating while `has_more`:
+   - `reset: true`: replace all local items with the snapshot (the following
+     pages continue it). This happens on first sync, after the server
+     rebuilt its index, or when your spaces changed.
+   - Upsert every item in `changed` (pick the type by `kind`), and remove
+     every id in `deleted`.
+   - Save `cursor`.
+3. **Drop** outbox entries with id ≤ `last_mutation_id`.
+4. **Re-apply** the remaining outbox entries on top of the pulled state
+   (edits made during the round), so the UI keeps showing them.
+5. **Clock:** call `hlc.receive(clock)` and store `clock` as `seen`.
+
+**When to sync:** on app start and foreground, after local edits (debounced),
+on each `changes` event, and every few minutes as a fallback.
+
+**Events:**
+- Connect `GET /sync/events` with the `Authorization` header (OkHttp's SSE or
+  Ktor on Android, `URLSession` bytes on macOS).
+- Reconnect with backoff when it drops.
+- Ignore the payload; just pull.
+
+### How conflicts resolve (so the UI can match)
+
+- **Per field, the later edit wins**, by `at`, whichever device syncs first.
+  Edits to different fields of the same item all survive.
+- **Text is never lost:** if two devices changed the same `body`, the losing
+  text arrives as a new **note** titled `<title> (conflict from <device>)`,
+  with `extra.conflict_of` = the original's id. Consider surfacing these
+  ("1 conflict to review").
+- **Delete wins** over concurrent edits.
+- The server pulls back timestamps more than 60 s ahead of its own clock,
+  so a wrong phone clock can't win forever.
+
+### Hybrid logical clock (HLC)
+
+Format: `<unix ms, 16 digits>-<counter, 4 digits>-<node>`, e.g.
+`0001764720000000-0000-<device id>`. Values compare as plain strings. Use
+your device id as `node`.
+
+```kotlin
+class Hlc(private val node: String, var lastMs: Long = 0, var counter: Int = 0) {
+    @Synchronized fun now(): String {
+        val wall = System.currentTimeMillis()
+        if (wall > lastMs) { lastMs = wall; counter = 0 } else counter++
+        return format(lastMs, counter)
+    }
+    @Synchronized fun receive(remote: String) {          // after each sync
+        val (ms, c) = remote.split("-", limit = 3).let { it[0].toLong() to it[1].toInt() }
+        if (ms > lastMs || (ms == lastMs && c > counter)) { lastMs = ms; counter = c }
+    }
+    // Locale.ROOT: some locales would otherwise write non-ASCII digits.
+    private fun format(ms: Long, c: Int) = String.format(java.util.Locale.ROOT, "%016d-%04d-%s", ms, c, node)
+}
+```
+Persist `lastMs` and `counter` so the clock never goes backwards across app
+restarts.
+
+## 7. Testing against a server
+
+```sh
+# in the server repo
+cargo run -p pronto-server                 # http://localhost:8080, data in ./data
+node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
+```
+
+- The Android emulator reaches the host at `http://10.0.2.2:8080`. Allow
+  cleartext HTTP for that host in debug builds only.
+- Real deployments use HTTPS.
+- To start from scratch, stop the server and delete its `data/` folder.
+
+## 8. Not there yet
+
+- **Sharing spaces** with other users (M7): a pull answers `reset: true`
+  when your spaces change.
+- **Live sync of files edited directly in the vault** (M8): today they sync
+  after a server restart.
+- **Recurring items** (`repeat`) show only their stored date (M9).
+- **Reminders, attachments** (M9).
+
+## Changes
+
+Newest first. Server work that changes anything above must add an entry.
+
+- **M6.5 phase 1 (Postgres):** user, device and space ids are typed as
+  UUIDs in the spec (same strings as before). Search snippets may leave out
+  punctuation at the edges of the excerpt.
+- **After M6:** tasks have `duration_minutes` (optional; in files
+  `duration: 1h30m`). The index schema changed, so devices get one
+  `reset: true` pull after upgrading.
+- **M5:** added `/sync` (pull, push, events).
+- **M4.6:** `/items` and `/views` replaced by `/projects`, `/tasks`,
+  `/events`, `/notes`; lists return `{items, next_cursor}`.
+- **M4.5:** `etag`, `ETag`/`If-Match`/`If-None-Match`, `x-request-id`.
