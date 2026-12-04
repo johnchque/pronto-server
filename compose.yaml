@@ -8,12 +8,6 @@ services:
       - "8080:8080"
     environment:
       PRONTO_DATABASE_URL: postgres://pronto:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres/pronto
-    volumes:
-      - pronto-data:/data
-      # To see/edit the vault directly on the host instead, use a folder
-      # and run as your own user (find it with `id -u` / `id -g`):
-      # - ./data:/data
-    # user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -35,5 +29,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  pronto-data:
   pronto-db:

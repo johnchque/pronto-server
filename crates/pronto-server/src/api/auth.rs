@@ -57,14 +57,9 @@ pub async fn signup(
         return Err(signup_closed());
     }
     let password_hash = authn::hash_password(req.password).await?;
-    let user = accounts::create_user(
-        &state.db,
-        &state.config.vault_dir(),
-        NewUser { username, display_name, password_hash },
-        only_if_first,
-    )
-    .await
-    .map_err(create_user_error)?;
+    let user = accounts::create_user(&state.db, NewUser { username, display_name, password_hash }, only_if_first)
+        .await
+        .map_err(create_user_error)?;
 
     let (device, token) = accounts::create_device(&state.db, user.id, &device_name).await?;
     tracing::info!(username = %user.username, admin = user.is_admin, "user signed up");

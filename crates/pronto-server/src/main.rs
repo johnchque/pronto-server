@@ -18,11 +18,11 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let config = Config::from_env()?;
-    let (bind, data_dir, signup) = (config.bind, config.data_dir.clone(), config.signup);
+    let (bind, signup) = (config.bind, config.signup);
     let app = pronto_server::build(config).await?;
 
     let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| format!("binding {bind}"))?;
-    info!(addr = %bind, data = %data_dir.display(), ?signup, "pronto listening");
+    info!(addr = %bind, ?signup, "pronto listening");
     axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())
 }

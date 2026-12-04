@@ -92,8 +92,7 @@ pub fn sort_by_created(items: &mut [Item]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-    use pronto_vault::{Kind, Priority, Status};
+    use pronto_vault::{Kind, Priority};
     use uuid::Uuid;
 
     const BERLIN: Tz = chrono_tz::Europe::Berlin;
@@ -103,35 +102,7 @@ mod tests {
     }
 
     fn item(kind: Kind, title: &str) -> Item {
-        Item {
-            id: Uuid::now_v7(),
-            kind,
-            title: title.into(),
-            space: "john".into(),
-            path: format!("john/{title}.md"),
-            project_id: None,
-            parent_id: None,
-            status: (kind == Kind::Task).then_some(Status::Todo),
-            priority: None,
-            due: None,
-            scheduled: None,
-            duration: None,
-            completed: None,
-            start: None,
-            end: None,
-            timezone: None,
-            location: None,
-            repeat: None,
-            section: None,
-            color: None,
-            sections: vec![],
-            tags: vec![],
-            extra: Default::default(),
-            created: None,
-            updated_at: Utc::now(),
-            etag: String::new(),
-            body: None,
-        }
+        Item { title: title.into(), created: None, ..Item::new(Uuid::now_v7(), kind, Uuid::now_v7()) }
     }
 
     fn task(title: &str, due: Option<&str>) -> Item {

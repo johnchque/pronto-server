@@ -87,7 +87,7 @@ async fn project_sections(pool: PgPool) {
     let (s, t) = setup(pool).await;
     let p = create(&s, &t, "projects", json!({ "title": "Move flat", "sections": ["Packing", "Admin"] })).await;
     let pid = p["id"].as_str().unwrap();
-    assert!(s.read("john/move-flat/_project.md").contains("sections:\n- Packing\n- Admin\n"));
+    assert_eq!(p["sections"], json!(["Packing", "Admin"]));
     create(&s, &t, "tasks", json!({ "title": "Buy boxes", "project_id": pid, "section": "Packing" })).await;
     create(&s, &t, "tasks", json!({ "title": "Change address", "project_id": pid, "section": "Admin" })).await;
     create(&s, &t, "tasks", json!({ "title": "Loose end", "project_id": pid })).await;

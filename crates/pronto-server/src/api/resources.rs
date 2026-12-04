@@ -21,7 +21,7 @@ use crate::content::patch::{ItemPatch, Nullable, nullable};
 /// into the API representation.
 pub trait Resource: Serialize + Send + 'static {
     const KIND: Kind;
-    fn build(item: Item, space_id: String) -> Self;
+    fn build(item: Item) -> Self;
 }
 
 /// Declares a response type with the fields every resource shares, plus its
@@ -39,19 +39,18 @@ macro_rules! resource {
         pub struct $name {
             pub id: Uuid,
             /// The space it lives in (see `GET /me`).
-            pub space_id: String,
-            /// Its Markdown file, relative to the vault root.
-            pub path: String,
+            pub space_id: Uuid,
             pub title: String,
             $( $(#[$fdoc])* pub $field: $ty, )*
             pub tags: Vec<String>,
-            /// Your own frontmatter properties, kept as-is.
+            /// Your own properties (e.g. extra frontmatter from your files),
+            /// kept as-is.
             #[schema(value_type = Object)]
             pub extra: Map<String, Value>,
             pub created: Option<When>,
             pub updated_at: DateTime<Utc>,
-            /// Changes whenever the file changes. Send it back as `If-Match`
-            /// so you never overwrite an edit you haven't seen.
+            /// Changes on every write. Send it back as `If-Match` so you never
+            /// overwrite an edit you haven't seen.
             pub etag: String,
             /// The Markdown body. Included for single items, and in lists
             /// with `include=body`.
@@ -62,12 +61,11 @@ macro_rules! resource {
         impl Resource for $name {
             const KIND: Kind = $kind;
 
-            fn build(item: Item, space_id: String) -> Self {
+            fn build(item: Item) -> Self {
                 $( let $field = { let $item = &item; $value }; )*
                 Self {
                     id: item.id,
-                    space_id,
-                    path: item.path,
+                    space_id: item.space_id,
                     title: item.title,
                     $( $field, )*
                     tags: item.tags,
@@ -83,7 +81,7 @@ macro_rules! resource {
 }
 
 resource!(
-    /// A project: a folder in the vault. Its body is the project's overview.
+    /// A project. Its body is the project's overview.
     Project: Kind::Project,
     {
         /// The project this one is nested in, if any.
@@ -158,12 +156,12 @@ pub enum AnyItem {
 }
 
 impl AnyItem {
-    pub fn build(item: Item, space_id: String) -> Self {
+    pub fn build(item: Item) -> Self {
         match item.kind {
-            Kind::Project => Self::Project(Project::build(item, space_id)),
-            Kind::Task => Self::Task(Task::build(item, space_id)),
-            Kind::Event => Self::Event(Event::build(item, space_id)),
-            Kind::Note => Self::Note(Note::build(item, space_id)),
+            Kind::Project => Self::Project(Project::build(item)),
+            Kind::Task => Self::Task(Task::build(item)),
+            Kind::Event => Self::Event(Event::build(item)),
+            Kind::Note => Self::Note(Note::build(item)),
         }
     }
 }
@@ -182,7 +180,7 @@ macro_rules! write_bodies {
         pub struct $create {
             pub title: String,
             /// Defaults to the project's space, else your personal space.
-            pub space_id: Option<String>,
+            pub space_id: Option<Uuid>,
             /// Markdown.
             pub body: Option<String>,
             $(
@@ -219,7 +217,7 @@ macro_rules! write_bodies {
 
         impl $create {
             /// The target space (if given) and the fields to set.
-            pub fn into_parts(self) -> (Option<String>, ItemPatch) {
+            pub fn into_parts(self) -> (Option<Uuid>, ItemPatch) {
                 let patch = ItemPatch {
                     title: Some(self.title),
                     body: self.body,

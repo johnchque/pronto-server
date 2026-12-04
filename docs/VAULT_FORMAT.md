@@ -1,9 +1,14 @@
 # Vault format (v1)
 
-The vault is the source of truth. This document is the contract: any tool that
-reads and writes files following it is a valid Pronto client, including a text
-editor. The format is designed to read naturally in Obsidian (properties work
-with Bases and Dataview).
+How Pronto data looks as Markdown files: in the apps' local copies (the Mac
+and Android apps keep a vault on the device) and in `pronto export` /
+`pronto import`. The server itself stores everything in its database and has
+no files (since M6.5).
+
+This document is the contract for every app that keeps files, so a vault
+written by one app reads correctly in another, and in a text editor. The
+format is designed to read naturally in Obsidian (properties work with Bases
+and Dataview). The reference implementation is the `pronto-vault` crate.
 
 ## Layout
 
@@ -39,9 +44,9 @@ Rules:
   but you may move files anywhere.
 - Folders and files starting with `.` (e.g. `.obsidian`, `.git`, `.trash`) are
   ignored.
-- Deleting through Pronto moves the file (or a project's whole folder) to
-  `<space>/.trash/`, like Obsidian does. Nothing is destroyed.
-- Pronto adds an `id` to files that have none (touching only that line). If
+- When an app deletes an item, it should move the file (or a project's whole
+  folder) to `<space>/.trash/`, like Obsidian does, so it can be restored.
+- An app adds an `id` to files that have none (touching only that line). If
   two files share an id, the oldest keeps it and the copy gets a new one.
 - File location carries meaning only through these rules. Moving a file
   between projects moves the item.
@@ -82,7 +87,7 @@ Bring the insurance card.
 
 | Property    | Applies to      | Value                                                     |
 |-------------|-----------------|-----------------------------------------------------------|
-| `id`        | all             | UUID (v7 when created by Pronto). Missing → assigned by the server and written back. |
+| `id`        | all             | UUID (v7 when created by Pronto). Missing → assigned by the app (or `pronto import`) and written back. |
 | `type`      | all             | `project` · `task` · `event` · `note`. Missing → `note`.  |
 | `title`     | all             | Always for projects; otherwise only when the file name can't hold the title. |
 | `status`    | task            | `todo` (default) · `done` · `cancelled`                   |

@@ -1,27 +1,29 @@
 # Pronto server
 
 Self-hostable Rust server (axum, sqlx/Postgres) for tasks, events and notes.
-The Markdown vault is the source of truth; databases are caches or accounts.
+Postgres is the source of truth; the server has no files. Apps keep their own
+copies (Markdown vaults on Mac/Android) and sync through the API.
 
 Read before changing code:
 - `docs/CONVENTIONS.md`: how code is written here, with checklists for adding
   properties, filters and endpoints. Follow it; update it in the same change
   if a convention changes.
 - `docs/ARCHITECTURE.md`: design decisions and the roadmap (milestones M0…).
-- `docs/VAULT_FORMAT.md`: the file format contract.
+- `docs/VAULT_FORMAT.md`: the file format for the apps and import/export.
 - `docs/CLIENT_GUIDE.md`: what apps rely on. Update it (and its Changes
   list) whenever API behaviour changes.
 
 Key rules (details in CONVENTIONS.md):
 - The server never shapes screens: resource endpoints with filters only.
 - Each kind (project/task/event/note) has its own typed API schemas.
-- File system access only inside `content::blocking`; re-read files before writing.
-- Never destroy user data: trash instead of delete, keep unknown properties.
+- Every write is one transaction (row + change log + field clocks) through
+  `Content`'s `*_inner` methods and `Index::save`/`delete`; never write items
+  any other way. Conflicts are per field, latest edit wins, text never lost.
+- Deletes are final on the server and leave markers (cleared after
+  `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
 - Before 1.0: no migrations (edit `migrations/0001_init.sql` in place).
-- M6.5 is in progress: the database is becoming the source of truth and the
-  server stops writing files. Plan and status: `docs/M6.5_DATABASE.md`.
-- Sync: every write goes through `Content`'s `*_inner` methods so it's logged
-  and clock-stamped; conflicts are per field, latest edit wins, text never lost.
+- M6.5 (database storage) is in progress; plan and status:
+  `docs/M6.5_DATABASE.md`.
 
 Done means CI passes (tests need Postgres: `docker compose -f compose.dev.yaml up -d`):
 ```sh

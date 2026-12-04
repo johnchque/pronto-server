@@ -273,10 +273,9 @@ async fn offline_creates_use_the_device_id(pool: PgPool) {
 
     let task = s.get(&format!("/api/v1/tasks/{id}"), &laptop).await.body;
     assert_eq!((task["title"].as_str(), task["priority"].as_str()), (Some("Made on the train"), Some("high")));
-    assert_eq!(task["path"], "john/Inbox/Made on the train.md");
 
     // The same create sent again under a new mutation id (e.g. the device
-    // lost its outbox bookkeeping) doesn't make a second file.
+    // lost its outbox bookkeeping) doesn't make a second task.
     let again = push(
         &s,
         &phone,
@@ -310,7 +309,6 @@ async fn delete_wins_over_edits(pool: PgPool) {
     assert_eq!(edit["results"][0]["status"], "deleted");
     assert_eq!(edit["results"][1]["status"], "deleted", "deleted ids aren't recreated");
     assert_eq!(s.get(&format!("/api/v1/tasks/{task}"), &laptop).await.status, StatusCode::NOT_FOUND);
-    assert!(s.vault("john/.trash/Doomed.md").exists(), "recoverable from the trash");
 }
 
 #[sqlx::test]
@@ -416,7 +414,7 @@ async fn other_users_items_stay_private(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn cursors_survive_restarts_and_outside_edits_sync(pool: PgPool) {
+async fn cursors_survive_restarts(pool: PgPool) {
     let Setup { s, laptop, phone } = setup(pool).await;
     s.post("/api/v1/notes", Some(&laptop), json!({ "title": "Journal", "body": "Monday.\n" })).await;
     let cursor = pull(&s, &phone, None).await["cursor"].as_str().unwrap().to_owned();
@@ -427,21 +425,43 @@ async fn cursors_survive_restarts_and_outside_edits_sync(pool: PgPool) {
     assert_eq!(after_restart["reset"], false);
     assert!(changed_titles(&after_restart).is_empty());
 
-    // While the server is down, the note is edited in Obsidian and a new file appears.
-    let TestServer { app, dir, pool, .. } = s;
-    drop(app);
-    let path = dir.path().join("vault/john/Inbox/Journal.md");
-    std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "Tuesday.\n").unwrap();
-    std::fs::write(dir.path().join("vault/john/Inbox/Groceries.md"), "eggs\n").unwrap();
-    let s = TestServer::start_in(pool, dir, SignupMode::Open).await;
-
+    s.post("/api/v1/notes", Some(&laptop), json!({ "title": "Groceries" })).await;
     let changes = pull(&s, &phone, after_restart["cursor"].as_str()).await;
     assert_eq!(changes["reset"], false);
-    let mut titles = changed_titles(&changes);
-    titles.sort();
-    assert_eq!(titles, ["Groceries", "Journal"]);
-    let journal = changes["changed"].as_array().unwrap().iter().find(|i| i["title"] == "Journal").unwrap();
-    assert_eq!(journal["body"], "Monday.\nTuesday.\n");
+    assert_eq!(changed_titles(&changes), ["Groceries"]);
+}
+
+#[sqlx::test]
+async fn deletes_reach_devices_and_old_markers_are_cleared(pool: PgPool) {
+    let Setup { s, laptop, phone } = setup(pool).await;
+    let project = s.post("/api/v1/projects", Some(&laptop), json!({ "title": "Old" })).await.body;
+    let pid = project["id"].as_str().unwrap().to_owned();
+    let inner = s.post("/api/v1/tasks", Some(&laptop), json!({ "title": "Inside", "project_id": pid })).await.body;
+    let cursor = pull(&s, &phone, None).await["cursor"].as_str().unwrap().to_owned();
+
+    s.delete(&format!("/api/v1/projects/{pid}"), &laptop).await;
+    let after = pull(&s, &phone, Some(&cursor)).await;
+    assert_eq!(after["reset"], false);
+    let mut deleted: Vec<&str> =
+        after["deleted"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+    deleted.sort();
+    let mut expected = vec![pid.as_str(), inner["id"].as_str().unwrap()];
+    expected.sort();
+    assert_eq!(deleted, expected, "the project and what was in it");
+
+    // A device away longer than the marker retention may have missed the
+    // delete, so it does a full sync instead.
+    sqlx::query("UPDATE changes SET changed_at = now() - interval '181 days' WHERE deleted")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    let s = s.restart().await; // clearing runs on start, then daily
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM changes WHERE deleted").fetch_one(&s.pool).await.unwrap();
+    assert_eq!(left, 0, "markers cleared");
+    let stale = pull(&s, &phone, Some(&cursor)).await;
+    assert_eq!(stale["reset"], true);
+    let fresh = pull(&s, &phone, after["cursor"].as_str()).await;
+    assert_eq!(fresh["reset"], false, "a cursor from after the cleared markers is fine");
 }
 
 /// Two server instances write at the same time while a device keeps pulling.

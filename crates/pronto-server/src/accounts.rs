@@ -1,7 +1,5 @@
 //! Account queries: users, devices, spaces.
 
-use std::path::Path;
-
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
@@ -32,8 +30,6 @@ pub struct Device {
 pub struct SpaceAccess {
     pub id: Uuid,
     pub name: String,
-    /// The top-level vault folder.
-    pub folder: String,
     pub role: String,
     pub personal: bool,
 }
@@ -65,20 +61,12 @@ pub async fn user_count(db: &PgPool) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(db).await
 }
 
-/// Create a user and their personal space (`vault/<username>/`).
+/// Create a user and their personal space.
 ///
 /// The first user ever created becomes admin. With `only_if_first`, creation
 /// fails unless there are no users yet; account creation is serialized by an
 /// advisory lock, so two simultaneous first signups can't both win.
-///
-/// An existing folder with the user's name is adopted as their personal
-/// space, so you can bring a vault you already have.
-pub async fn create_user(
-    db: &PgPool,
-    vault_dir: &Path,
-    new: NewUser,
-    only_if_first: bool,
-) -> Result<User, CreateUserError> {
+pub async fn create_user(db: &PgPool, new: NewUser, only_if_first: bool) -> Result<User, CreateUserError> {
     let user_id = Uuid::now_v7();
     let now = Utc::now();
     let mut tx = db.begin().await?;
@@ -105,9 +93,8 @@ pub async fn create_user(
     }
 
     let space_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO spaces (id, folder, name, personal_of, created_at) VALUES ($1, $2, $3, $4, $5)")
+    sqlx::query("INSERT INTO spaces (id, name, personal_of, created_at) VALUES ($1, $2, $3, $4)")
         .bind(space_id)
-        .bind(&new.username)
         .bind(&new.display_name)
         .bind(user_id)
         .bind(now)
@@ -120,10 +107,6 @@ pub async fn create_user(
         .execute(&mut *tx)
         .await?;
 
-    // Create the folder before committing: if this fails, nothing is saved.
-    // If the commit fails after it, an empty folder is left, which is harmless.
-    let folder = vault_dir.join(&new.username);
-    tokio::fs::create_dir_all(&folder).await?;
     tx.commit().await?;
 
     Ok(find_user(db, user_id).await?.expect("user was just created"))
@@ -230,7 +213,7 @@ pub async fn change_password(db: &PgPool, user_id: Uuid, new_hash: &str, keep_de
 
 pub async fn list_spaces(db: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<SpaceAccess>> {
     sqlx::query_as(
-        "SELECT s.id, s.name, s.folder, m.role, (s.personal_of IS NOT NULL AND s.personal_of = m.user_id) AS personal
+        "SELECT s.id, s.name, m.role, (s.personal_of IS NOT NULL AND s.personal_of = m.user_id) AS personal
          FROM spaces s JOIN space_members m ON m.space_id = s.id
          WHERE m.user_id = $1
          ORDER BY personal DESC, s.name",
@@ -238,10 +221,4 @@ pub async fn list_spaces(db: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<SpaceAc
     .bind(user_id)
     .fetch_all(db)
     .await
-}
-
-/// Top-level vault folders that no space claims (e.g. copied in by hand).
-pub async fn unclaimed_folders(db: &PgPool, folders: &[String]) -> sqlx::Result<Vec<String>> {
-    let claimed: Vec<String> = sqlx::query_scalar("SELECT folder FROM spaces").fetch_all(db).await?;
-    Ok(folders.iter().filter(|f| !claimed.contains(f)).cloned().collect())
 }

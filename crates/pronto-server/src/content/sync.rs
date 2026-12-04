@@ -18,8 +18,8 @@
 //! - **Text is never lost.** When two devices change the same body
 //!   concurrently, the losing text is saved as a separate note titled
 //!   "… (conflict from <device>)", next to the original.
-//! - **Delete wins.** Edits to an item deleted elsewhere are dropped (the file
-//!   is in `.trash/`, so nothing is lost). Deleted items aren't recreated.
+//! - **Delete wins.** Edits to an item deleted elsewhere are dropped, and
+//!   deleted items aren't recreated.
 
 use uuid::Uuid;
 
@@ -50,8 +50,8 @@ pub struct Mutation {
     /// The server `clock` the device had seen when it made the edit (from
     /// its last pull). Used to spot concurrent text edits.
     pub seen: Option<Hlc>,
-    /// Create only: the space folder to create it in.
-    pub space: Option<String>,
+    /// Create only: the space to create it in.
+    pub space: Option<Uuid>,
     pub patch: ItemPatch,
 }
 
@@ -88,14 +88,14 @@ impl Outcome {
 }
 
 impl Content {
-    /// Apply one pushed mutation from `device`. `spaces` are the folders the
+    /// Apply one pushed mutation from `device`. `spaces` are the spaces the
     /// user may write to. Errors are only returned for server failures, in
     /// which case nothing is recorded and the device should retry.
     pub async fn apply_mutation(
         &self,
         device_id: Uuid,
         device_name: &str,
-        spaces: &[String],
+        spaces: &[Uuid],
         m: Mutation,
     ) -> anyhow::Result<Outcome> {
         let _guard = self.write_lock.lock().await;
@@ -112,13 +112,13 @@ impl Content {
         Ok(outcome)
     }
 
-    async fn apply(&self, device_name: &str, spaces: &[String], m: &Mutation, at: &Hlc) -> Result<Outcome> {
+    async fn apply(&self, device_name: &str, spaces: &[Uuid], m: &Mutation, at: &Hlc) -> Result<Outcome> {
         if self.index.is_deleted(m.item_id).await? {
             return Ok(Outcome::status(Status::Deleted));
         }
         let current = self.index.get(m.item_id, true).await?;
         if let Some(item) = &current
-            && (item.kind != m.kind || !spaces.contains(&item.space))
+            && (item.kind != m.kind || !spaces.contains(&item.space_id))
         {
             return Err(ContentError::NotFound);
         }
@@ -130,8 +130,7 @@ impl Content {
                 Ok(Outcome::status(Status::Applied))
             }
             (Op::Create, None) => {
-                let space =
-                    m.space.as_deref().filter(|s| spaces.iter().any(|a| a == s)).ok_or(ContentError::NotFound)?;
+                let space = m.space.filter(|s| spaces.contains(s)).ok_or(ContentError::NotFound)?;
                 self.create_inner(space, m.kind, m.patch.clone(), Some(m.item_id), at).await?;
                 Ok(Outcome::status(Status::Applied))
             }
@@ -199,7 +198,7 @@ impl Content {
             extra: Some(extra),
             ..ItemPatch::default()
         };
-        let copy = self.create_inner(&item.space, Kind::Note, patch, None, &self.clock.now()).await?;
+        let copy = self.create_inner(item.space_id, Kind::Note, patch, None, &self.clock.now()).await?;
         tracing::info!(item = %item.id, copy = %copy.id, "kept conflicting text as a note");
         Ok(copy.id)
     }
@@ -208,12 +207,7 @@ impl Content {
 
     /// Changes after `after` in `spaces`, oldest first, with the current
     /// state (including body) of every item that still exists.
-    pub async fn changes_since(
-        &self,
-        after: i64,
-        spaces: &[String],
-        limit: u32,
-    ) -> Result<Vec<(Change, Option<Item>)>> {
+    pub async fn changes_since(&self, after: i64, spaces: &[Uuid], limit: u32) -> Result<Vec<(Change, Option<Item>)>> {
         let changes = self.index.changes_since(after, spaces, limit).await?;
         let mut out = Vec::with_capacity(changes.len());
         for change in changes {
@@ -229,6 +223,12 @@ impl Content {
 
     pub async fn max_seq(&self) -> Result<i64> {
         Ok(self.index.max_seq().await?)
+    }
+
+    /// Cursors before this change number may have missed a cleared delete
+    /// marker.
+    pub async fn purged_seq(&self) -> Result<i64> {
+        Ok(self.index.purged_seq().await?)
     }
 
     pub async fn last_mutation_id(&self, device_id: Uuid) -> Result<i64> {

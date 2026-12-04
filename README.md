@@ -1,16 +1,18 @@
 # Pronto server
 
 A self-hostable, open-source server for tasks, events and notes, synced
-across your devices. Your data is a folder of plain Markdown files: open it in
-any editor or in Obsidian, back it up, put it in git.
+across your devices. The apps keep your data as plain Markdown files on your
+devices (open them in any editor or in Obsidian); the server keeps everything
+in Postgres and keeps every device in sync.
 
 - **Projects** with their own docs, **tasks**, **events** and **notes**
 - **Spaces** to share projects with someone else
 - One server for every client: native Android, native macOS, web
-- One small Docker container
+- One small Docker container, plus Postgres
 
 Status: early. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design
-and roadmap, and [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) for the file format.
+and roadmap, [docs/CLIENT_GUIDE.md](docs/CLIENT_GUIDE.md) for building an app,
+and [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) for the file format.
 
 ## Run
 
@@ -27,14 +29,14 @@ Or without Docker for Pronto itself, using the development database:
 ```sh
 docker compose -f compose.dev.yaml up -d            # Postgres on localhost:5433
 PRONTO_DATABASE_URL=postgres://pronto:pronto@localhost:5433/pronto \
-  cargo run -p pronto-server                        # vault goes to ./data
+  cargo run -p pronto-server
 ```
 
 | Variable                          | Default        |                                   |
 |-----------------------------------|----------------|-----------------------------------|
 | `PRONTO_DATABASE_URL`             | (required)     | Postgres URL; add `?sslmode=verify-full` for a managed database |
 | `PRONTO_DATABASE_MAX_CONNECTIONS` | `5`            | connection pool size              |
-| `PRONTO_DATA_DIR`                 | `./data`       | holds `vault/`                    |
+| `PRONTO_TOMBSTONE_DAYS`           | `180`          | how long delete markers are kept; devices offline longer do a full sync |
 | `PRONTO_BIND`                     | `0.0.0.0:8080` | listen address                    |
 | `PRONTO_SIGNUP`                   | `closed`       | `closed`: only the first user (admin) signs up; `open`: anyone |
 
@@ -59,7 +61,7 @@ Errors look like `{"error": {"code": "…", "message": "…"}}`.
 | `POST /{collection}`        | user  | Create one: `{title, space_id?, project_id?, …}`   |
 | `GET /{collection}/{id}`    | user  | One, with its Markdown `body`                       |
 | `PATCH /{collection}/{id}`  | user  | Change fields; absent = keep, `null` = clear        |
-| `DELETE /{collection}/{id}` | user  | Move to the space's `.trash/` (a project with its contents, a task with its subtasks) |
+| `DELETE /{collection}/{id}` | user  | Delete it (a project with its contents, a task with its subtasks) |
 | `GET /search?q=`            | user  | Full-text search; filters `kind`, `status`, `project_id`, `space_id`, `limit` |
 
 A session is `{token, device, user}`. The token is shown only once.
@@ -68,7 +70,7 @@ Each resource has its own type: a **Task** has `status`, `priority`, `due`,
 `scheduled`, `duration_minutes`, `completed`, `parent_id`; an **Event** has `start` (required),
 `end`, `timezone`, `location`; a **Project** has `color` and `sections`; a
 **Note** has neither. All have `id`, `title`, `space_id`, `project_id`,
-`path`, `tags`, `extra` (your own properties), `etag` and `updated_at`.
+`tags`, `extra` (your own properties), `etag` and `updated_at`.
 Dates are `2026-12-05`, `2026-12-05T09:00` (local) or `2026-12-05T09:00:00Z`.
 Setting a task's `status` to `done` stamps `completed`. Unknown fields are
 rejected (`400 invalid_body`), so typos never pass silently.
@@ -93,8 +95,8 @@ kind, tagged with `kind`; it matches every word, treats the last as a prefix
 and ignores accents; `snippet` marks hits with `<mark>…</mark>`.
 
 **Edit conflicts:** every item has an `etag` (also sent as the `ETag`
-header). Send it back as `If-Match` on `PATCH`/`DELETE`; if the file changed
-in the meantime (another device, or an edit in Obsidian) you get
+header). Send it back as `If-Match` on `PATCH`/`DELETE`; if the item changed
+in the meantime (e.g. on another device) you get
 `412 edit_conflict` instead of overwriting it. `GET` with `If-None-Match`
 answers `304` when nothing changed.
 
@@ -124,7 +126,6 @@ curl localhost:8080/api/v1/me -H "Authorization: Bearer pronto_…"
 curl -X POST localhost:8080/api/v1/tasks -H "Authorization: Bearer pronto_…" \
   -H 'content-type: application/json' \
   -d '{"title": "Book flights", "due": "2027-02-01"}'
-# → creates vault/john/Inbox/Book flights.md
 ```
 
 ## Try it in a browser

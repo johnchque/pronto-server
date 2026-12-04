@@ -1,24 +1,26 @@
 # Conventions
 
 How Pronto is built, so new code looks like existing code. The *why* behind
-most of these is in [ARCHITECTURE.md](ARCHITECTURE.md); the file format is in
-[VAULT_FORMAT.md](VAULT_FORMAT.md). When a convention changes, change it here
+most of these is in [ARCHITECTURE.md](ARCHITECTURE.md); the file format the
+apps (and import/export) use is in [VAULT_FORMAT.md](VAULT_FORMAT.md). When a convention changes, change it here
 in the same commit.
 
 ## Ground rules
 
-1. **The vault is the source of truth.** Anything about content that isn't in
-   the Markdown files is a cache. Never store content only in a database.
+1. **The database is the source of truth; files live on the devices.** The
+   server never writes content files. Devices keep their own copies and
+   sync; `pronto export` turns the database into a vault at any time.
 2. **The server never shapes screens.** No endpoints like `/today` or
    `/project-page`. Expose resources with filters; apps build screens from
    lists. Rules every app must agree on (which day a task falls on in a time
    zone, sort order) live on the server as filters and sorting.
-3. **Never destroy user data.**
-   - Deleting moves files to `<space>/.trash/`.
-   - Files that can't be parsed are reported and left untouched.
-   - Unknown frontmatter properties are kept verbatim.
-4. **Re-read before you write.** Every change re-reads the file from disk
-   first, so edits made in Obsidian or a text editor survive.
+3. **Never lose user data by accident.**
+   - Text that loses a sync conflict is kept as a conflict note.
+   - Properties Pronto doesn't interpret are kept in `extra`, as-is.
+   - Deleting is final on the server (it leaves a marker, no content);
+     undo and trash belong to the apps.
+4. **Every write is one transaction**: the row, the change log entry and the
+   field clocks are written together, or not at all.
 5. **Before 1.0, schemas change without migrations** (see ARCHITECTURE.md):
    `migrations/0001_init.sql` is edited in place. From 1.0 on, every schema
    change is a new numbered migration.
@@ -27,12 +29,11 @@ in the same commit.
 
 ```text
 crates/pronto-vault    the file format: parse/write Markdown, scan, names, atomic writes.
-                       No HTTP, no database, no users.
+                       Used for import/export. No HTTP, no database, no users.
 crates/pronto-server
   src/api/             HTTP only: auth, parameters, access checks, mapping errors.
-                       Never touches the file system.
-  src/content/         the rules: writes files, keeps the item store in Postgres in
-                       sync. Knows nothing about HTTP.
+  src/content/         the rules: validation, merging, the item store in Postgres.
+                       Knows nothing about HTTP.
   src/accounts.rs      account queries (users, devices, spaces)
   migrations/          the database schema
   tests/               integration tests through HTTP
@@ -67,7 +68,7 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 - Updates follow JSON Merge Patch: an absent field is kept, `null` clears it.
   Clearable fields are `Nullable<T>`.
 - Single-item responses carry an `ETag`. `PATCH` and `DELETE` honour
-  `If-Match` (412 `edit_conflict` when the file changed); `GET` honours
+  `If-Match` (412 `edit_conflict` when the item changed); `GET` honours
   `If-None-Match` (304).
 
 **Errors**
@@ -80,7 +81,7 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 | 401 | Missing or invalid token |
 | 403 | Authenticated but not allowed (`admin_only`, `signup_closed`) |
 | 404 | Doesn't exist, **or** you can't access it, **or** it's another kind (`/tasks/{a note's id}`). Never 403 for other people's content. |
-| 409 | `username_taken`, `file_unreadable` |
+| 409 | `username_taken` |
 | 412 | `edit_conflict` (`If-Match` didn't match) |
 | 429 | `too_many_attempts`, with `Retry-After` |
 
@@ -98,20 +99,15 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 
 ## Server code
 
-- **File system access only inside `content::blocking(...)`.** Never call
-  `std::fs` from async code directly.
-- **One operation, one `blocking` call:** look things up in the index (async),
-  do all of the operation's file work in one closure, then update the index
-  (async).
-- **Writes take `Content::write_lock`.**
-- **File writes go through `pronto_vault::fs::write_atomic`:** write a
-  temporary file, then rename it over the real one.
+- **Writes take `Content::write_lock`**, so the checks an operation makes
+  (parents, projects, cycles) still hold when it writes.
 - **The database (Postgres):**
   - The schema is in `migrations/0001_init.sql`, with typed columns
     (`uuid`, `timestamptz`, `text[]`, `jsonb`). Item dates stay `text`
     in their written form, since a date or floating time isn't an instant.
   - `CHECK` constraints enforce what applies to each kind.
-  - `Item::new` empties fields that don't apply to the item's kind.
+  - `patch::apply` rejects fields that don't apply to the item's kind
+    (`field_not_allowed`), so rows never carry them.
   - Values are always bound (`$1`, `push_bind`). SQL built at runtime may
     only combine constants from the same file, and is marked with
     `AssertSqlSafe`.
@@ -121,8 +117,8 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 - **Every write is a sync change.** Public `Content` methods take the lock
   and call the `*_inner` methods, which stamp field clocks (with the server
   clock, or the device's time for pushed mutations) and notify listeners.
-  `Index::upsert`, `delete`, `delete_under` and `move_dir` log the change in
-  the same transaction. Never write items to the index any other way.
+  `Index::save` and `Index::delete` log the change (and stamp clocks) in the
+  same transaction. Never write items any other way.
 - **Changing the schema** before 1.0 means editing `0001_init.sql`; existing
   development databases are dropped and recreated.
 - **Validation errors** are `ContentError::invalid("code", "message")`, which
@@ -138,11 +134,12 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 
 ## Tests
 
-- **Test behaviour through HTTP**, using `tests/common` (`TestServer`), and
-  check the files on disk where relevant. Tests are `#[sqlx::test]`
-  functions: each gets a fresh database (`pool: PgPool`) on the Postgres in
-  `DATABASE_URL` (start it with `docker compose -f compose.dev.yaml up -d`). Pure logic, such as the format and
-  the date rules, gets unit tests next to the code.
+- **Test behaviour through HTTP**, using `tests/common` (`TestServer`).
+  Tests are `#[sqlx::test]` functions: each gets a fresh database
+  (`pool: PgPool`) on the Postgres in `DATABASE_URL` (start it with
+  `docker compose -f compose.dev.yaml up -d`); `s.pool` is there for the
+  rare check that needs SQL. Pure logic, such as the file format and the
+  date rules, gets unit tests next to the code.
 - **Every bug fix gets a test** that fails without the fix.
 - **Before calling something done**, run what CI runs:
   ```sh
@@ -156,23 +153,19 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 ## Checklists
 
 **Adding a property** (e.g. `estimate` on tasks):
-1. `docs/VAULT_FORMAT.md`: the properties table.
-2. `pronto-vault`:
-   - in `document.rs`: the `Document` field, `KNOWN_PROPERTIES`, parsing in
-     `parse`, writing in `to_markdown`
-   - a round-trip test
-3. `content/mod.rs`: the `Item` field, and `Item::new`, which keeps it only
-   for the kinds it applies to.
-4. `content/index.rs`:
-   - the column and a `CHECK` for other kinds, in `migrations/0001_init.sql`
-   - `Row`, `into_item`, `upsert_row`
-5. `content/patch.rs`: the `ItemPatch` field, `apply` with `check_kind`,
-   and sync: add it to `FIELDS`, `ItemPatch::fields` and `drop_field`;
-   in `content/mod.rs`, to `changed_fields`.
-6. `api/resources.rs`: the field in the `resource!` response and in the
+1. `migrations/0001_init.sql`: the column, and a `CHECK` for other kinds.
+2. `content/mod.rs`: the `Item` field (and `Item::new`).
+3. `content/index.rs`: `COLUMNS`, `Row`, `into_item`, `upsert_row`.
+4. `content/patch.rs`: the `ItemPatch` field, `apply` with `check_kind`,
+   and sync: add it to `FIELDS`, `ItemPatch::fields` and `drop_field`.
+5. `api/resources.rs`: the field in the `resource!` response and in the
    `write_bodies!` create and update bodies.
-7. Tests, `UPDATE_OPENAPI=1 cargo test --test openapi`, and the README if it
-   changes how the API is used.
+6. The file format, for the apps and import/export:
+   - `docs/VAULT_FORMAT.md`: the properties table
+   - `pronto-vault/src/document.rs`: the `Document` field,
+     `KNOWN_PROPERTIES`, `parse`, `to_markdown`, and a round-trip test
+7. Tests, `UPDATE_OPENAPI=1 cargo test --test openapi`, `CLIENT_GUIDE.md`
+   (with a *Changes* entry), and the README if it changes how the API is used.
 
 **Adding a filter:** a `Filter` field and `push_filter` in `index.rs` (plus an
 exact Rust check if it depends on time zones), the query-parameter struct and

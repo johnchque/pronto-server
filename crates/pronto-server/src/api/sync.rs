@@ -5,7 +5,7 @@
 //! listens on **`/sync/events`** to know when to pull. See `content::sync` for
 //! the merge rules.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -40,8 +40,8 @@ const MAX_PUSH: usize = 500;
 // ---------- cursors ----------
 
 /// Where a device is in the change log. Opaque to devices. It also records
-/// the index epoch and which spaces the user had, so a rebuilt index or a
-/// newly shared space makes the next pull a full one.
+/// the database epoch and which spaces the user had, so a restored database
+/// or a newly shared space makes the next pull a full one.
 struct Cursor {
     epoch: String,
     seq: i64,
@@ -65,17 +65,17 @@ impl Cursor {
 }
 
 /// A short fingerprint of the set of spaces a user can see.
-fn spaces_fingerprint(folders: &[String]) -> String {
-    let mut sorted = folders.to_vec();
+fn spaces_fingerprint(spaces: &[Uuid]) -> String {
+    let mut sorted: Vec<String> = spaces.iter().map(Uuid::to_string).collect();
     sorted.sort();
     let digest = Sha256::digest(sorted.join("\n").as_bytes());
     digest[..6].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-async fn user_spaces(state: &AppState, auth: &AuthUser) -> ApiResult<(Vec<SpaceAccess>, Vec<String>)> {
+async fn user_spaces(state: &AppState, auth: &AuthUser) -> ApiResult<(Vec<SpaceAccess>, Vec<Uuid>)> {
     let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
-    let folders = spaces.iter().map(|s| s.folder.clone()).collect();
-    Ok((spaces, folders))
+    let ids = spaces.iter().map(|s| s.id).collect();
+    Ok((spaces, ids))
 }
 
 // ---------- pull ----------
@@ -133,36 +133,37 @@ pub async fn pull(
     if !(1..=MAX_PULL_LIMIT).contains(&limit) {
         return Err(ApiError::bad_request("invalid_query", format!("`limit` must be between 1 and {MAX_PULL_LIMIT}.")));
     }
-    let (spaces, folders) = user_spaces(&state, &auth).await?;
-    let fingerprint = spaces_fingerprint(&folders);
+    let (_, space_ids) = user_spaces(&state, &auth).await?;
+    let fingerprint = spaces_fingerprint(&space_ids);
     let epoch = state.content.epoch().to_owned();
     let max_seq = state.content.max_seq().await?;
+    let purged_seq = state.content.purged_seq().await?;
 
     let after = match q.cursor.as_deref() {
         None => None,
         Some(raw) => {
             let c = Cursor::decode(raw)
                 .ok_or_else(|| ApiError::bad_request("invalid_cursor", "This cursor isn't valid."))?;
-            // Another index, other spaces, or a cursor "from the future"
-            // (the index lost its last writes): start over.
-            (c.epoch == epoch && c.spaces == fingerprint && c.seq <= max_seq).then_some(c.seq)
+            // Another database history, other spaces, a cursor "from the
+            // future" (the database lost its last writes), or one from before
+            // cleared delete markers (it may have missed a delete): start over.
+            (c.epoch == epoch && c.spaces == fingerprint && c.seq <= max_seq && c.seq >= purged_seq).then_some(c.seq)
         }
     };
     let reset = after.is_none();
 
-    let changes = state.content.changes_since(after.unwrap_or(0), &folders, limit + 1).await?;
+    let changes = state.content.changes_since(after.unwrap_or(0), &space_ids, limit + 1).await?;
     let has_more = changes.len() > limit as usize;
     let page = &changes[..changes.len().min(limit as usize)];
     let last_seq = page.last().map_or(after.unwrap_or(0), |(c, _)| c.seq);
 
-    let space_ids: HashMap<&str, String> = spaces.iter().map(|s| (s.folder.as_str(), s.id.to_string())).collect();
     let mut changed = Vec::new();
     let mut deleted = Vec::new();
     for (change, item) in page {
         match item {
             Some(item) => {
-                if let Some(space_id) = space_ids.get(item.space.as_str()) {
-                    changed.push(AnyItem::build(item.clone(), space_id.clone()));
+                if space_ids.contains(&item.space_id) {
+                    changed.push(AnyItem::build(item.clone()));
                 }
             }
             // On a full sync the device starts empty: tombstones are noise.
@@ -208,7 +209,7 @@ pub struct PushMutation {
     /// The server `clock` from your last pull when you made the edit.
     pub seen: Option<Hlc>,
     /// Create only; defaults to the project's space, else your personal space.
-    pub space_id: Option<String>,
+    pub space_id: Option<Uuid>,
     /// The fields, as in the kind's create body (`CreateTask`, …) or update
     /// body (`TaskPatch`, …). Not used for deletes.
     #[schema(value_type = Option<Object>)]
@@ -275,7 +276,7 @@ pub async fn push(
     if req.mutations.len() > MAX_PUSH {
         return Err(ApiError::bad_request("too_many_mutations", format!("Push at most {MAX_PUSH} mutations at once.")));
     }
-    let (spaces, folders) = user_spaces(&state, &auth).await?;
+    let (spaces, space_ids) = user_spaces(&state, &auth).await?;
     let device_name =
         accounts::device_name(&state.db, auth.device_id).await?.unwrap_or_else(|| "another device".into());
 
@@ -291,7 +292,7 @@ pub async fn push(
                 error: Some(error.into_detail()),
             },
             Ok(m) => {
-                let outcome = state.content.apply_mutation(auth.device_id, &device_name, &folders, m).await?;
+                let outcome = state.content.apply_mutation(auth.device_id, &device_name, &space_ids, m).await?;
                 MutationResult {
                     id,
                     status: match outcome.status {
@@ -329,8 +330,8 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
         MutationOp::Delete => (None, ItemPatch::default()),
         MutationOp::Create => {
             let mut fields = fields;
-            if let Some(space_id) = &raw.space_id {
-                fields.insert("space_id".into(), space_id.clone().into());
+            if let Some(space_id) = raw.space_id {
+                fields.insert("space_id".into(), space_id.to_string().into());
             }
             let value = Value::Object(fields);
             match raw.kind {
@@ -352,28 +353,9 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
         }
     };
 
-    // Creates: the space, like `POST /{collection}`: given, else the
-    // project's, else the personal space.
+    // Creates: the space, like `POST /{collection}`.
     let space = match raw.op {
-        MutationOp::Create => Some(match (&space_id, patch.project_id) {
-            (Some(id), _) => {
-                spaces.iter().find(|s| s.id.to_string() == *id).ok_or_else(ApiError::not_found)?.folder.clone()
-            }
-            (None, Some(Some(project_id))) => {
-                let project = state.content.get(project_id, false).await?;
-                project
-                    .and_then(|p| spaces.iter().find(|s| s.folder == p.space))
-                    .ok_or_else(|| ApiError::bad_request("invalid_project", "No such project in your spaces."))?
-                    .folder
-                    .clone()
-            }
-            (None, _) => spaces
-                .iter()
-                .find(|s| s.personal)
-                .ok_or_else(|| ApiError::bad_request("space_required", "You have no personal space; pass `space_id`."))?
-                .folder
-                .clone(),
-        }),
+        MutationOp::Create => Some(super::collections::target_space(state, spaces, space_id, &patch).await?),
         _ => None,
     };
 
@@ -408,15 +390,15 @@ pub async fn events(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    let (spaces, _) = user_spaces(&state, &auth).await?;
-    let space_ids: HashMap<String, String> = spaces.into_iter().map(|s| (s.folder, s.id.to_string())).collect();
+    let (_, space_ids) = user_spaces(&state, &auth).await?;
+    let space_ids: HashSet<Uuid> = space_ids.into_iter().collect();
     let rx = state.content.subscribe();
     let stream = stream::unfold((rx, space_ids), |(mut rx, space_ids)| async move {
         loop {
             match rx.recv().await {
                 Ok(space) => {
-                    if let Some(id) = space_ids.get(&space) {
-                        let event = Event::default().event("changes").data(format!("{{\"space_id\":\"{id}\"}}"));
+                    if space_ids.contains(&space) {
+                        let event = Event::default().event("changes").data(format!("{{\"space_id\":\"{space}\"}}"));
                         return Some((Ok(event), (rx, space_ids)));
                     }
                 }

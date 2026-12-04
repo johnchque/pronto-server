@@ -24,10 +24,9 @@ CREATE TABLE devices (
 CREATE INDEX devices_user ON devices(user_id);
 
 -- A space is a group of items with its own members (a user's personal space,
--- or one shared with others). `folder` is its top-level vault folder.
+-- or one shared with others).
 CREATE TABLE spaces (
     id          uuid PRIMARY KEY,
-    folder      text NOT NULL UNIQUE,
     name        text NOT NULL,
     -- Set for a user's personal space; NULL for shared spaces.
     personal_of uuid UNIQUE REFERENCES users(id) ON DELETE SET NULL,
@@ -55,6 +54,9 @@ ALTER TEXT SEARCH CONFIGURATION pronto
 
 -- Content -------------------------------------------------------------------
 
+-- Projects, tasks, events and notes: the source of truth. (Devices keep
+-- their own copies, e.g. as Markdown files; the server has no files.)
+--
 -- All four kinds in one table ("single-table inheritance"): they share most
 -- fields and are often queried together (search, project contents, sync).
 -- Per-kind rules are CHECK constraints; per-kind queries use partial indexes.
@@ -66,8 +68,7 @@ ALTER TEXT SEARCH CONFIGURATION pronto
 CREATE TABLE items (
     id          uuid PRIMARY KEY,
     kind        text NOT NULL CHECK (kind IN ('project', 'task', 'event', 'note')),
-    space       text NOT NULL,              -- the space's folder
-    path        text NOT NULL UNIQUE,       -- file, relative to the vault (until M6.5 phase 2)
+    space_id    uuid NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
     project_id  uuid,                       -- for projects: the parent project
     title       text NOT NULL,
     section     text,
@@ -96,7 +97,7 @@ CREATE TABLE items (
     extra       jsonb NOT NULL,             -- properties Pronto doesn't interpret
     created     text,
     updated_at  timestamptz NOT NULL,
-    etag        text NOT NULL,
+    version     bigint NOT NULL,            -- +1 on every write; the ETag
     body        text NOT NULL,
     search      tsvector GENERATED ALWAYS AS (
                     setweight(to_tsvector('pronto', title), 'A') ||
@@ -114,23 +115,28 @@ CREATE TABLE items (
     CHECK (kind = 'project' OR (color IS NULL AND sections IS NULL)),
     CHECK (kind <> 'project' OR section IS NULL)
 );
-CREATE INDEX items_space_kind ON items(space, kind);
+CREATE INDEX items_space_kind ON items(space_id, kind);
 CREATE INDEX items_project    ON items(project_id);
 CREATE INDEX items_parent     ON items(parent_id) WHERE kind = 'task';
-CREATE INDEX tasks_open_dated ON items(space, (coalesce(scheduled, due))) WHERE kind = 'task' AND status = 'todo';
-CREATE INDEX events_by_start  ON items(space, start_at) WHERE kind = 'event';
+CREATE INDEX tasks_open_dated ON items(space_id, (coalesce(scheduled, due))) WHERE kind = 'task' AND status = 'todo';
+CREATE INDEX events_by_start  ON items(space_id, start_at) WHERE kind = 'event';
 CREATE INDEX items_tag_keys   ON items USING gin (tag_keys);
 CREATE INDEX items_search     ON items USING gin (search);
 
 -- Sync ----------------------------------------------------------------------
 
 -- `epoch` identifies this database's history. Cursors from another epoch
--- (e.g. after restoring an export) mean "start over".
+-- (e.g. after restoring a backup) mean "start over".
+-- `purged_seq`: the highest change number of a delete marker that has been
+-- cleared. Cursors from before it may have missed a delete: "start over".
 CREATE TABLE meta (key text PRIMARY KEY, value text NOT NULL);
-INSERT INTO meta (key, value) VALUES ('epoch', replace(gen_random_uuid()::text, '-', ''));
+INSERT INTO meta (key, value) VALUES
+    ('epoch', replace(gen_random_uuid()::text, '-', '')),
+    ('purged_seq', '0');
 
 -- The latest change of every item: devices pull "changes after seq N".
--- Deleted items stay as markers so devices learn about the deletion.
+-- Deleted items stay as markers (no content) so devices learn about the
+-- deletion; markers older than PRONTO_TOMBSTONE_DAYS are cleared.
 --
 -- Sequence numbers must become visible in order, or a device could pull 11
 -- before 10 commits and never see 10. Every transaction that logs a change
@@ -138,13 +144,15 @@ INSERT INTO meta (key, value) VALUES ('epoch', replace(gen_random_uuid()::text, 
 -- from this sequence, holding the lock until it commits.
 CREATE SEQUENCE change_seq;
 CREATE TABLE changes (
-    item_id uuid PRIMARY KEY,
-    seq     bigint NOT NULL UNIQUE,
-    space   text NOT NULL,
-    kind    text NOT NULL,
-    deleted boolean NOT NULL
+    item_id    uuid PRIMARY KEY,
+    seq        bigint NOT NULL UNIQUE,
+    space_id   uuid NOT NULL,              -- no foreign key: markers outlive rows
+    kind       text NOT NULL,
+    deleted    boolean NOT NULL,
+    changed_at timestamptz NOT NULL
 );
-CREATE INDEX changes_space_seq ON changes(space, seq);
+CREATE INDEX changes_space_seq ON changes(space_id, seq);
+CREATE INDEX changes_markers   ON changes(changed_at) WHERE deleted;
 
 -- When each field of each item was last written (hybrid logical clock), so
 -- concurrent edits merge field by field, latest edit winning.

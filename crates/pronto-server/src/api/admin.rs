@@ -38,14 +38,9 @@ pub async fn create_user(
     authn::validate_password(&req.password)?;
     let display_name = authn::clean_name(req.display_name.as_deref(), &username)?;
     let password_hash = authn::hash_password(req.password).await?;
-    let user = accounts::create_user(
-        &state.db,
-        &state.config.vault_dir(),
-        NewUser { username, display_name, password_hash },
-        false,
-    )
-    .await
-    .map_err(super::auth::create_user_error)?;
+    let user = accounts::create_user(&state.db, NewUser { username, display_name, password_hash }, false)
+        .await
+        .map_err(super::auth::create_user_error)?;
     tracing::info!(by = %admin.user.username, username = %user.username, "admin created user");
     Ok((StatusCode::CREATED, Json(user)))
 }

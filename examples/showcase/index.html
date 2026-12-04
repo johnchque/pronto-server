@@ -76,7 +76,6 @@
 
   /* Detail panel */
   aside { border-left: 1px solid var(--line); padding: 20px; background: var(--panel); display: flex; flex-direction: column; gap: 12px; }
-  aside .path { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); word-break: break-all; }
   aside textarea { min-height: 200px; resize: vertical; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
   aside .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   aside .actions { display: flex; gap: 8px; justify-content: space-between; }
@@ -463,8 +462,7 @@ const screens = {
       h("div", { style: "display:flex;gap:8px;margin-bottom:12px" },
         h("button", { onclick: () => openDetail({ ...p, kind: "project" }) }, "Edit project"),
         h("button", { onclick: () => newItem("note", p.id) }, "New note"),
-        h("button", { onclick: () => newItem("event", p.id) }, "New event"),
-        h("span", { class: "muted", style: "align-self:center;font-size:12px" }, p.path)),
+        h("button", { onclick: () => newItem("event", p.id) }, "New event")),
       p.body?.trim() ? h("div", { class: "overview" }, p.body) : null,
       quickAdd({ placeholder: `Add a task to ${p.title}…`, defaults: { project_id: p.id } }),
       sections.map((s) => group(s.name ?? (sections.length > 1 ? "No section" : "Tasks"), s.items, { showProject: false })),
@@ -584,9 +582,9 @@ async function openDetail(ref, { quiet = false } = {}) {
 
   const remove = () => attempt(async () => {
     const what = kind === "project" ? "this project and everything in it" : `“${item.title}”`;
-    if (!confirm(`Move ${what} to the trash?`)) return;
+    if (!confirm(`Delete ${what}? This can't be undone.`)) return;
     await api("DELETE", base, undefined, { "if-match": `"${item.etag}"` });
-    toast("Moved to .trash/");
+    toast("Deleted");
     if (state.view.type === "project" && state.view.id === item.id) go({ type: "today" });
     else { closeDetail(); await refresh(); }
   });
@@ -595,7 +593,6 @@ async function openDetail(ref, { quiet = false } = {}) {
     h("div", { style: "display:flex;justify-content:space-between;align-items:center" },
       h("strong", {}, kind[0].toUpperCase() + kind.slice(1)),
       h("button", { class: "link", onclick: closeDetail }, "Close")),
-    h("div", { class: "path", title: "Where this lives in the vault" }, `📄 ${item.path}`),
     field("Title", inputs.title),
     rows,
     field(kind === "project" ? "Overview" : "Body", inputs.body),

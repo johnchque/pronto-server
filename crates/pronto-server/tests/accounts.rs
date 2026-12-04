@@ -50,32 +50,18 @@ async fn open_signup_allows_more_users_but_not_more_admins(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn signup_creates_personal_space_on_disk(pool: PgPool) {
+async fn signup_creates_a_personal_space(pool: PgPool) {
     let s = TestServer::start(pool, SignupMode::Closed).await;
     let token = s.signup("john").await;
-    assert!(s.dir.path().join("vault/john").is_dir());
 
     let me = s.get("/api/v1/me", &token).await;
     assert_eq!(me.status, StatusCode::OK);
     let spaces = me.body["spaces"].as_array().unwrap();
     assert_eq!(spaces.len(), 1);
-    assert_eq!(spaces[0]["folder"], "john");
+    assert_eq!(spaces[0]["name"], "john");
     assert_eq!(spaces[0]["role"], "owner");
     assert_eq!(spaces[0]["personal"], true);
-}
-
-#[sqlx::test]
-async fn existing_vault_folder_is_adopted(pool: PgPool) {
-    let dir = tempfile::tempdir().unwrap();
-    let note = dir.path().join("vault/john/Ideas.md");
-    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
-    std::fs::write(&note, "# My ideas\n").unwrap();
-
-    let s = TestServer::start_in(pool, dir, SignupMode::Closed).await;
-    s.signup("john").await;
-    // The content is kept; only an `id` was added so the note can be tracked.
-    let text = std::fs::read_to_string(&note).unwrap();
-    assert!(text.starts_with("---\nid: ") && text.ends_with("\n---\n# My ideas\n"), "{text}");
+    assert!(spaces[0].get("folder").is_none(), "spaces aren't folders");
 }
 
 #[sqlx::test]
@@ -197,7 +183,6 @@ async fn admin_creates_accounts_for_others(pool: PgPool) {
         .await;
     assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
     assert_eq!(res.body["is_admin"], false);
-    assert!(s.dir.path().join("vault/ana").is_dir());
 
     let ana = s.login("ana", "password123", "Phone").await.body["token"].as_str().unwrap().to_owned();
     let res = s.post("/api/v1/admin/users", Some(&ana), json!({ "username": "eve", "password": "password123" })).await;
@@ -222,14 +207,8 @@ async fn repeated_failed_logins_are_throttled(pool: PgPool) {
 
 #[sqlx::test]
 async fn data_survives_restart(pool: PgPool) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let s = TestServer::start_in(pool, dir, SignupMode::Closed).await;
+    let s = TestServer::start(pool, SignupMode::Closed).await;
     let token = s.signup("john").await;
-    let TestServer { app, dir, pool, .. } = s;
-    drop(app);
-
-    let s = TestServer::start_in(pool, dir, SignupMode::Closed).await;
-    assert_eq!(s.dir.path(), path);
+    let s = s.restart().await;
     assert_eq!(s.get("/api/v1/me", &token).await.status, StatusCode::OK);
 }

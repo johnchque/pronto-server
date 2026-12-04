@@ -110,45 +110,31 @@ fn name_or_none(value: Option<String>) -> Option<Option<String>> {
     value.map(|v| (v != "none").then_some(v))
 }
 
-/// The user's spaces, and the folders to look in: all of them, or just
-/// `space_id` (404 if it isn't theirs).
-async fn scoped_spaces(
-    state: &AppState,
-    auth: &AuthUser,
-    space_id: Option<&str>,
-) -> ApiResult<(Vec<SpaceAccess>, Vec<String>)> {
+/// The spaces to look in: all of the user's, or just `space_id` (404 if it
+/// isn't theirs).
+async fn scoped_spaces(state: &AppState, auth: &AuthUser, space_id: Option<&str>) -> ApiResult<Vec<Uuid>> {
     let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
-    let folders = match space_id {
+    match space_id {
         Some(id) => {
-            vec![spaces.iter().find(|s| s.id.to_string() == id).ok_or_else(ApiError::not_found)?.folder.clone()]
+            let id: Uuid = id.parse().map_err(|_| ApiError::not_found())?;
+            spaces.iter().find(|s| s.id == id).map(|s| vec![s.id]).ok_or_else(ApiError::not_found)
         }
-        None => spaces.iter().map(|s| s.folder.clone()).collect(),
-    };
-    Ok((spaces, folders))
+        None => Ok(spaces.iter().map(|s| s.id).collect()),
+    }
 }
 
-fn space_id_of(item: &Item, spaces: &[SpaceAccess]) -> Option<String> {
-    spaces.iter().find(|s| s.folder == item.space).map(|s| s.id.to_string())
+fn build_all<R: Resource>(items: Vec<Item>) -> Vec<R> {
+    items.into_iter().map(R::build).collect()
 }
 
-/// Turn stored items into API resources (dropping any outside the spaces).
-fn build_all<R: Resource>(items: Vec<Item>, spaces: &[SpaceAccess]) -> Vec<R> {
-    items.into_iter().filter_map(|i| Some(R::build(i.clone(), space_id_of(&i, spaces)?))).collect()
-}
-
-/// The item `id` of kind `R`, if the user may access it, plus their spaces.
-async fn accessible<R: Resource>(
-    state: &AppState,
-    auth: &AuthUser,
-    id: Uuid,
-    with_body: bool,
-) -> ApiResult<(Item, Vec<SpaceAccess>)> {
+/// The item `id` of kind `R`, if the user may access it.
+async fn accessible<R: Resource>(state: &AppState, auth: &AuthUser, id: Uuid, with_body: bool) -> ApiResult<Item> {
     let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     let item = state.content.get(id, with_body).await?.ok_or_else(ApiError::not_found)?;
-    if item.kind != R::KIND || !spaces.iter().any(|s| s.folder == item.space) {
+    if item.kind != R::KIND || !spaces.iter().any(|s| s.id == item.space_id) {
         return Err(ApiError::not_found());
     }
-    Ok((item, spaces))
+    Ok(item)
 }
 
 /// An etag from `If-Match` / `If-None-Match`, without quotes or `W/`.
@@ -167,35 +153,47 @@ fn with_etag(mut response: Response, etag: &str) -> Response {
 }
 
 /// One resource as JSON, with its `ETag` header.
-fn respond<R: Resource>(status: StatusCode, item: Item, spaces: &[SpaceAccess]) -> ApiResult<Response> {
-    let space_id = space_id_of(&item, spaces).ok_or_else(ApiError::not_found)?;
+fn respond<R: Resource>(status: StatusCode, item: Item) -> Response {
     let etag = item.etag.clone();
-    Ok(with_etag((status, Json(R::build(item, space_id))).into_response(), &etag))
+    with_etag((status, Json(R::build(item))).into_response(), &etag)
 }
 
 // ---------- get / create / update / delete, the same for every kind ----------
 
 async fn get_one<R: Resource>(state: &AppState, auth: &AuthUser, id: Uuid, headers: &HeaderMap) -> ApiResult<Response> {
-    let (item, spaces) = accessible::<R>(state, auth, id, true).await?;
+    let item = accessible::<R>(state, auth, id, true).await?;
     if etag_header(headers, header::IF_NONE_MATCH).as_deref() == Some(item.etag.as_str()) {
         return Ok(with_etag(StatusCode::NOT_MODIFIED.into_response(), &item.etag));
     }
-    respond::<R>(StatusCode::OK, item, &spaces)
+    Ok(respond::<R>(StatusCode::OK, item))
 }
 
 async fn create_one<R: Resource>(
     state: &AppState,
     auth: &AuthUser,
-    space_id: Option<String>,
+    space_id: Option<Uuid>,
     patch: ItemPatch,
 ) -> ApiResult<Response> {
     let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
-    let space = match (&space_id, patch.project_id) {
-        (Some(id), _) => spaces.iter().find(|s| s.id.to_string() == *id).ok_or_else(ApiError::not_found)?,
+    let space = target_space(state, &spaces, space_id, &patch).await?;
+    let item = state.content.create(space, R::KIND, patch).await?;
+    Ok(respond::<R>(StatusCode::CREATED, item))
+}
+
+/// Where a new item goes: `space_id` if given (404 if it isn't yours), else
+/// its project's space, else your personal space.
+pub(super) async fn target_space(
+    state: &AppState,
+    spaces: &[SpaceAccess],
+    space_id: Option<Uuid>,
+    patch: &ItemPatch,
+) -> ApiResult<Uuid> {
+    let space = match (space_id, patch.project_id) {
+        (Some(id), _) => spaces.iter().find(|s| s.id == id).ok_or_else(ApiError::not_found)?,
         (None, Some(Some(project_id))) => {
             let project = state.content.get(project_id, false).await?;
             project
-                .and_then(|p| spaces.iter().find(|s| s.folder == p.space))
+                .and_then(|p| spaces.iter().find(|s| s.id == p.space_id))
                 .ok_or_else(|| ApiError::bad_request("invalid_project", "No such project in your spaces."))?
         }
         (None, _) => spaces
@@ -203,8 +201,7 @@ async fn create_one<R: Resource>(
             .find(|s| s.personal)
             .ok_or_else(|| ApiError::bad_request("space_required", "You have no personal space; pass `space_id`."))?,
     };
-    let item = state.content.create(&space.folder, R::KIND, patch).await?;
-    respond::<R>(StatusCode::CREATED, item, &spaces)
+    Ok(space.id)
 }
 
 async fn update_one<R: Resource>(
@@ -214,10 +211,10 @@ async fn update_one<R: Resource>(
     headers: &HeaderMap,
     patch: ItemPatch,
 ) -> ApiResult<Response> {
-    let (_, spaces) = accessible::<R>(state, auth, id, false).await?;
+    accessible::<R>(state, auth, id, false).await?;
     let if_match = etag_header(headers, header::IF_MATCH);
     let item = state.content.update(id, patch, if_match.as_deref()).await?;
-    respond::<R>(StatusCode::OK, item, &spaces)
+    Ok(respond::<R>(StatusCode::OK, item))
 }
 
 async fn delete_one<R: Resource>(
@@ -288,7 +285,7 @@ macro_rules! member_endpoints {
                 security(("token" = [])),
                 params(
                     ("id" = Uuid, Path),
-                    ("If-Match" = Option<String>, Header, description = "The etag you have; 412 if the file changed since."),
+                    ("If-Match" = Option<String>, Header, description = "The etag you have; 412 if it changed since."),
                 ),
                 request_body = $patch,
                 responses(
@@ -296,7 +293,6 @@ macro_rules! member_endpoints {
                     (status = 400, description = "Invalid request", body = ErrorBody),
                     (status = 401, description = "Missing or invalid token", body = ErrorBody),
                     (status = 404, description = "Not found", body = ErrorBody),
-                    (status = 409, description = "The file can't be parsed any more; it was left untouched", body = ErrorBody),
                     (status = 412, description = "Changed since your etag; reload and retry", body = ErrorBody),
                 ))]
             pub async fn update(
@@ -309,16 +305,17 @@ macro_rules! member_endpoints {
                 update_one::<$res>(&state, &auth, id, &headers, patch.into()).await
             }
 
-            /// Move to the space's `.trash/` (a project with everything in it;
-            /// a task with its subtasks).
+            /// Delete it, with everything under it (a project's contents,
+            /// nested projects included; a task's subtasks). Devices learn
+            /// about it on their next sync.
             #[utoipa::path(delete, path = $member, tag = $tag, operation_id = $delete_op,
                 security(("token" = [])),
                 params(
                     ("id" = Uuid, Path),
-                    ("If-Match" = Option<String>, Header, description = "The etag you have; 412 if the file changed since."),
+                    ("If-Match" = Option<String>, Header, description = "The etag you have; 412 if it changed since."),
                 ),
                 responses(
-                    (status = 204, description = "Moved to .trash/"),
+                    (status = 204, description = "Deleted"),
                     (status = 401, description = "Missing or invalid token", body = ErrorBody),
                     (status = 404, description = "Not found", body = ErrorBody),
                     (status = 412, description = "Changed since your etag; reload and retry", body = ErrorBody),
@@ -404,9 +401,9 @@ pub async fn list_projects(
     auth: AuthUser,
     Query(q): Query<ProjectQuery>,
 ) -> ApiResult<Json<Page<Project>>> {
-    let (spaces, folders) = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
+    let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
-        spaces: folders,
+        spaces,
         kind: Some(Kind::Project),
         project: id_or_none(q.project_id.as_deref(), "project_id")?,
         tag: clean_tag(q.tag),
@@ -415,7 +412,7 @@ pub async fn list_projects(
     };
     let mut items = state.content.list(&filter).await?;
     dates::sort_by_title(&mut items);
-    Ok(Json(paginate(build_all(items, &spaces), q.limit, q.cursor.as_deref())?))
+    Ok(Json(paginate(build_all(items), q.limit, q.cursor.as_deref())?))
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, ToSchema)]
@@ -474,9 +471,9 @@ pub async fn list_tasks(
     Query(q): Query<TaskQuery>,
 ) -> ApiResult<Json<Page<Task>>> {
     let tz = parse_tz(q.tz.as_deref())?;
-    let (spaces, folders) = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
+    let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
-        spaces: folders,
+        spaces,
         kind: Some(Kind::Task),
         project: id_or_none(q.project_id.as_deref(), "project_id")?,
         parent: id_or_none(q.parent_id.as_deref(), "parent_id")?,
@@ -498,7 +495,7 @@ pub async fn list_tasks(
         TaskSort::Created => dates::sort_by_created(&mut items),
         TaskSort::Title => dates::sort_by_title(&mut items),
     }
-    Ok(Json(paginate(build_all(items, &spaces), q.limit, q.cursor.as_deref())?))
+    Ok(Json(paginate(build_all(items), q.limit, q.cursor.as_deref())?))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -536,9 +533,9 @@ pub async fn list_events(
     Query(q): Query<EventQuery>,
 ) -> ApiResult<Json<Page<Event>>> {
     let tz = parse_tz(q.tz.as_deref())?;
-    let (spaces, folders) = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
+    let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
-        spaces: folders,
+        spaces,
         kind: Some(Kind::Event),
         project: id_or_none(q.project_id.as_deref(), "project_id")?,
         section: name_or_none(q.section),
@@ -553,7 +550,7 @@ pub async fn list_events(
         items.retain(|e| dates::event_in_range(e, q.from, q.to, tz));
     }
     dates::sort_events(&mut items, tz);
-    Ok(Json(paginate(build_all(items, &spaces), q.limit, q.cursor.as_deref())?))
+    Ok(Json(paginate(build_all(items), q.limit, q.cursor.as_deref())?))
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, ToSchema)]
@@ -594,9 +591,9 @@ pub async fn list_notes(
     auth: AuthUser,
     Query(q): Query<NoteQuery>,
 ) -> ApiResult<Json<Page<Note>>> {
-    let (spaces, folders) = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
+    let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
-        spaces: folders,
+        spaces,
         kind: Some(Kind::Note),
         project: id_or_none(q.project_id.as_deref(), "project_id")?,
         section: name_or_none(q.section),
@@ -609,7 +606,7 @@ pub async fn list_notes(
         NoteSort::Title => dates::sort_by_title(&mut items),
         NoteSort::Updated => dates::sort_by_updated(&mut items),
     }
-    Ok(Json(paginate(build_all(items, &spaces), q.limit, q.cursor.as_deref())?))
+    Ok(Json(paginate(build_all(items), q.limit, q.cursor.as_deref())?))
 }
 
 // ---------- search ----------
@@ -652,23 +649,11 @@ pub async fn search(
     if !(1..=200).contains(&limit) {
         return Err(ApiError::bad_request("invalid_query", "`limit` must be between 1 and 200."));
     }
-    let (spaces, folders) = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
-    let filter = Filter {
-        spaces: folders,
-        project: q.project_id.map(Some),
-        kind: q.kind,
-        status: q.status,
-        ..Filter::default()
-    };
+    let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
+    let filter =
+        Filter { spaces, project: q.project_id.map(Some), kind: q.kind, status: q.status, ..Filter::default() };
     let hits = state.content.search(&q.q, &filter, limit).await?;
-    Ok(Json(
-        hits.into_iter()
-            .filter_map(|h| {
-                let space_id = space_id_of(&h.item, &spaces)?;
-                Some(SearchHit { item: AnyItem::build(h.item, space_id), snippet: h.snippet })
-            })
-            .collect(),
-    ))
+    Ok(Json(hits.into_iter().map(|h| SearchHit { item: AnyItem::build(h.item), snippet: h.snippet }).collect()))
 }
 
 impl From<ContentError> for ApiError {
@@ -680,10 +665,6 @@ impl From<ContentError> for ApiError {
                 StatusCode::PRECONDITION_FAILED,
                 "edit_conflict",
                 "This item changed since you loaded it. Reload it and try again.",
-            ),
-            ContentError::Unreadable(detail) => ApiError::conflict(
-                "file_unreadable",
-                format!("The file can't be read any more, so it was left untouched. Fix it in the vault: {detail}"),
             ),
             ContentError::Internal(e) => e.into(),
         }

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Pronto API",
-    "description": "Self-hostable server for tasks, events and notes. Content lives in a vault of Markdown files; see docs/VAULT_FORMAT.md.\n\nAuthenticate with `Authorization: Bearer <token>` (from signup or login). Errors are always `{\"error\": {\"code\", \"message\"}}`; branch on `code`.",
+    "description": "Self-hostable server for tasks, events and notes, synced across devices. How to build an app on it: docs/CLIENT_GUIDE.md.\n\nAuthenticate with `Authorization: Bearer <token>` (from signup or login). Errors are always `{\"error\": {\"code\", \"message\"}}`; branch on `code`.",
     "license": {
       "name": ""
     },
@@ -746,7 +746,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "summary": "Delete it, with everything under it (a project's contents,\nnested projects included; a task's subtasks). Devices learn\nabout it on their next sync.",
         "operationId": "deleteProject",
         "parameters": [
           {
@@ -761,7 +761,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -773,7 +773,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Moved to .trash/"
+            "description": "Deleted"
           },
           "401": {
             "description": "Missing or invalid token",
@@ -831,7 +831,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -891,16 +891,6 @@
           },
           "404": {
             "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The file can't be parsed any more; it was left untouched",
             "content": {
               "application/json": {
                 "schema": {
@@ -1251,7 +1241,7 @@
         "tags": [
           "tasks"
         ],
-        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "summary": "Delete it, with everything under it (a project's contents,\nnested projects included; a task's subtasks). Devices learn\nabout it on their next sync.",
         "operationId": "deleteTask",
         "parameters": [
           {
@@ -1266,7 +1256,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -1278,7 +1268,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Moved to .trash/"
+            "description": "Deleted"
           },
           "401": {
             "description": "Missing or invalid token",
@@ -1336,7 +1326,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -1396,16 +1386,6 @@
           },
           "404": {
             "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The file can't be parsed any more; it was left untouched",
             "content": {
               "application/json": {
                 "schema": {
@@ -1723,7 +1703,7 @@
         "tags": [
           "events"
         ],
-        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "summary": "Delete it, with everything under it (a project's contents,\nnested projects included; a task's subtasks). Devices learn\nabout it on their next sync.",
         "operationId": "deleteEvent",
         "parameters": [
           {
@@ -1738,7 +1718,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -1750,7 +1730,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Moved to .trash/"
+            "description": "Deleted"
           },
           "401": {
             "description": "Missing or invalid token",
@@ -1808,7 +1788,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -1868,16 +1848,6 @@
           },
           "404": {
             "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The file can't be parsed any more; it was left untouched",
             "content": {
               "application/json": {
                 "schema": {
@@ -2174,7 +2144,7 @@
         "tags": [
           "notes"
         ],
-        "summary": "Move to the space's `.trash/` (a project with everything in it;\na task with its subtasks).",
+        "summary": "Delete it, with everything under it (a project's contents,\nnested projects included; a task's subtasks). Devices learn\nabout it on their next sync.",
         "operationId": "deleteNote",
         "parameters": [
           {
@@ -2189,7 +2159,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -2201,7 +2171,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Moved to .trash/"
+            "description": "Deleted"
           },
           "401": {
             "description": "Missing or invalid token",
@@ -2259,7 +2229,7 @@
           {
             "name": "If-Match",
             "in": "header",
-            "description": "The etag you have; 412 if the file changed since.",
+            "description": "The etag you have; 412 if it changed since.",
             "required": false,
             "schema": {
               "type": [
@@ -2319,16 +2289,6 @@
           },
           "404": {
             "description": "Not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The file can't be parsed any more; it was left untouched",
             "content": {
               "application/json": {
                 "schema": {
@@ -2738,6 +2698,7 @@
               "string",
               "null"
             ],
+            "format": "uuid",
             "description": "Defaults to the project's space, else your personal space."
           },
           "body": {
@@ -2832,6 +2793,7 @@
               "string",
               "null"
             ],
+            "format": "uuid",
             "description": "Defaults to the project's space, else your personal space."
           },
           "body": {
@@ -2887,6 +2849,7 @@
               "string",
               "null"
             ],
+            "format": "uuid",
             "description": "Defaults to the project's space, else your personal space."
           },
           "body": {
@@ -2954,6 +2917,7 @@
               "string",
               "null"
             ],
+            "format": "uuid",
             "description": "Defaults to the project's space, else your personal space."
           },
           "body": {
@@ -3207,7 +3171,6 @@
         "required": [
           "id",
           "space_id",
-          "path",
           "title",
           "start",
           "tags",
@@ -3222,11 +3185,8 @@
           },
           "space_id": {
             "type": "string",
+            "format": "uuid",
             "description": "The space it lives in (see `GET /me`)."
-          },
-          "path": {
-            "type": "string",
-            "description": "Its Markdown file, relative to the vault root."
           },
           "title": {
             "type": "string"
@@ -3287,7 +3247,7 @@
           },
           "extra": {
             "type": "object",
-            "description": "Your own frontmatter properties, kept as-is."
+            "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
           },
           "created": {
             "oneOf": [
@@ -3305,7 +3265,7 @@
           },
           "etag": {
             "type": "string",
-            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+            "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
           },
           "body": {
             "type": [
@@ -3526,7 +3486,6 @@
         "required": [
           "id",
           "space_id",
-          "path",
           "title",
           "tags",
           "extra",
@@ -3540,11 +3499,8 @@
           },
           "space_id": {
             "type": "string",
+            "format": "uuid",
             "description": "The space it lives in (see `GET /me`)."
-          },
-          "path": {
-            "type": "string",
-            "description": "Its Markdown file, relative to the vault root."
           },
           "title": {
             "type": "string"
@@ -3570,7 +3526,7 @@
           },
           "extra": {
             "type": "object",
-            "description": "Your own frontmatter properties, kept as-is."
+            "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
           },
           "created": {
             "oneOf": [
@@ -3588,7 +3544,7 @@
           },
           "etag": {
             "type": "string",
-            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+            "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
           },
           "body": {
             "type": [
@@ -3662,7 +3618,6 @@
               "required": [
                 "id",
                 "space_id",
-                "path",
                 "title",
                 "start",
                 "tags",
@@ -3677,11 +3632,8 @@
                 },
                 "space_id": {
                   "type": "string",
+                  "format": "uuid",
                   "description": "The space it lives in (see `GET /me`)."
-                },
-                "path": {
-                  "type": "string",
-                  "description": "Its Markdown file, relative to the vault root."
                 },
                 "title": {
                   "type": "string"
@@ -3742,7 +3694,7 @@
                 },
                 "extra": {
                   "type": "object",
-                  "description": "Your own frontmatter properties, kept as-is."
+                  "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
                 },
                 "created": {
                   "oneOf": [
@@ -3760,7 +3712,7 @@
                 },
                 "etag": {
                   "type": "string",
-                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                  "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
                 },
                 "body": {
                   "type": [
@@ -3796,7 +3748,6 @@
               "required": [
                 "id",
                 "space_id",
-                "path",
                 "title",
                 "tags",
                 "extra",
@@ -3810,11 +3761,8 @@
                 },
                 "space_id": {
                   "type": "string",
+                  "format": "uuid",
                   "description": "The space it lives in (see `GET /me`)."
-                },
-                "path": {
-                  "type": "string",
-                  "description": "Its Markdown file, relative to the vault root."
                 },
                 "title": {
                   "type": "string"
@@ -3840,7 +3788,7 @@
                 },
                 "extra": {
                   "type": "object",
-                  "description": "Your own frontmatter properties, kept as-is."
+                  "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
                 },
                 "created": {
                   "oneOf": [
@@ -3858,7 +3806,7 @@
                 },
                 "etag": {
                   "type": "string",
-                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                  "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
                 },
                 "body": {
                   "type": [
@@ -3890,11 +3838,10 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "A project: a folder in the vault. Its body is the project's overview.",
+              "description": "A project. Its body is the project's overview.",
               "required": [
                 "id",
                 "space_id",
-                "path",
                 "title",
                 "sections",
                 "tags",
@@ -3909,11 +3856,8 @@
                 },
                 "space_id": {
                   "type": "string",
+                  "format": "uuid",
                   "description": "The space it lives in (see `GET /me`)."
-                },
-                "path": {
-                  "type": "string",
-                  "description": "Its Markdown file, relative to the vault root."
                 },
                 "title": {
                   "type": "string"
@@ -3947,7 +3891,7 @@
                 },
                 "extra": {
                   "type": "object",
-                  "description": "Your own frontmatter properties, kept as-is."
+                  "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
                 },
                 "created": {
                   "oneOf": [
@@ -3965,7 +3909,7 @@
                 },
                 "etag": {
                   "type": "string",
-                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                  "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
                 },
                 "body": {
                   "type": [
@@ -4001,7 +3945,6 @@
               "required": [
                 "id",
                 "space_id",
-                "path",
                 "title",
                 "status",
                 "tags",
@@ -4016,11 +3959,8 @@
                 },
                 "space_id": {
                   "type": "string",
+                  "format": "uuid",
                   "description": "The space it lives in (see `GET /me`)."
-                },
-                "path": {
-                  "type": "string",
-                  "description": "Its Markdown file, relative to the vault root."
                 },
                 "title": {
                   "type": "string"
@@ -4117,7 +4057,7 @@
                 },
                 "extra": {
                   "type": "object",
-                  "description": "Your own frontmatter properties, kept as-is."
+                  "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
                 },
                 "created": {
                   "oneOf": [
@@ -4135,7 +4075,7 @@
                 },
                 "etag": {
                   "type": "string",
-                  "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+                  "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
                 },
                 "body": {
                   "type": [
@@ -4167,11 +4107,10 @@
       },
       "Project": {
         "type": "object",
-        "description": "A project: a folder in the vault. Its body is the project's overview.",
+        "description": "A project. Its body is the project's overview.",
         "required": [
           "id",
           "space_id",
-          "path",
           "title",
           "sections",
           "tags",
@@ -4186,11 +4125,8 @@
           },
           "space_id": {
             "type": "string",
+            "format": "uuid",
             "description": "The space it lives in (see `GET /me`)."
-          },
-          "path": {
-            "type": "string",
-            "description": "Its Markdown file, relative to the vault root."
           },
           "title": {
             "type": "string"
@@ -4224,7 +4160,7 @@
           },
           "extra": {
             "type": "object",
-            "description": "Your own frontmatter properties, kept as-is."
+            "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
           },
           "created": {
             "oneOf": [
@@ -4242,7 +4178,7 @@
           },
           "etag": {
             "type": "string",
-            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+            "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
           },
           "body": {
             "type": [
@@ -4409,6 +4345,7 @@
               "string",
               "null"
             ],
+            "format": "uuid",
             "description": "Create only; defaults to the project's space, else your personal space."
           },
           "fields": {
@@ -4566,7 +4503,6 @@
         "required": [
           "id",
           "name",
-          "folder",
           "role",
           "personal"
         ],
@@ -4577,10 +4513,6 @@
           },
           "name": {
             "type": "string"
-          },
-          "folder": {
-            "type": "string",
-            "description": "The top-level vault folder."
           },
           "role": {
             "type": "string"
@@ -4604,7 +4536,6 @@
         "required": [
           "id",
           "space_id",
-          "path",
           "title",
           "status",
           "tags",
@@ -4619,11 +4550,8 @@
           },
           "space_id": {
             "type": "string",
+            "format": "uuid",
             "description": "The space it lives in (see `GET /me`)."
-          },
-          "path": {
-            "type": "string",
-            "description": "Its Markdown file, relative to the vault root."
           },
           "title": {
             "type": "string"
@@ -4720,7 +4648,7 @@
           },
           "extra": {
             "type": "object",
-            "description": "Your own frontmatter properties, kept as-is."
+            "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
           },
           "created": {
             "oneOf": [
@@ -4738,7 +4666,7 @@
           },
           "etag": {
             "type": "string",
-            "description": "Changes whenever the file changes. Send it back as `If-Match`\nso you never overwrite an edit you haven't seen."
+            "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
           },
           "body": {
             "type": [
@@ -4941,7 +4869,7 @@
     },
     {
       "name": "projects",
-      "description": "Projects: folders with an overview doc, sections and settings"
+      "description": "Projects: containers with an overview doc, sections and settings"
     },
     {
       "name": "tasks",

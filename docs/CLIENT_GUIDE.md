@@ -36,7 +36,7 @@ an app doesn't need them.
 | 401 | Token missing, revoked or invalid | Go to login (the device was logged out) |
 | 403 | Not allowed (`admin_only`, `signup_closed`, wrong current password) | Explain |
 | 404 | Doesn't exist **or isn't yours** | Treat as gone |
-| 409 | `username_taken`; `file_unreadable` (the file was broken by hand) | Explain; for files, the user must fix the file |
+| 409 | `username_taken` | Explain |
 | 412 | `edit_conflict`: the item changed since you loaded it | Reload it, show the latest version |
 | 429 | `too_many_attempts` (login), with `Retry-After` seconds | Wait |
 | 5xx / network | Server or connection problem | Retry later; offline-first apps just keep queueing |
@@ -57,8 +57,8 @@ an app doesn't need them.
 3. **One token = one device.** The device id (`device.id`) is your device's
    identity for sync. Logging out (`POST /auth/logout`) revokes it; logging
    in again creates a new device.
-4. `GET /me` → `{user, spaces}`. Each space is `{id, name, folder, role,
-   personal}`; your personal space comes first. Every item has a `space_id`.
+4. `GET /me` → `{user, spaces}`. Each space is `{id, name, role, personal}`;
+   your personal space comes first. Every item has a `space_id`.
 
 Other account endpoints: `GET /devices`, `DELETE /devices/{id}` (log a lost
 phone out), `POST /me/password` (logs out every other device), and
@@ -75,7 +75,7 @@ Four kinds of item, each with its own endpoints and type:
 | Event | `/events` | `project_id`, `section`, `start` (required), `end`, `timezone`, `location`, `repeat` |
 | Note | `/notes` | `project_id`, `section` |
 
-Every item also has `id` (UUID), `space_id`, `path` (its file, for display),
+Every item also has `id` (UUID), `space_id`,
 `title`, `tags`, `extra` (custom properties, any JSON), `created`,
 `updated_at`, `etag`, and `body` (Markdown; only on single items, in sync,
 or with `include=body`).
@@ -112,8 +112,12 @@ Keep the form when you edit:
 **Completing a task:** set `status: "done"`. The server stamps `completed`;
 setting `todo` clears it.
 
-**Deleting** moves the file to the trash (recoverable on disk). Deleting a
-project deletes everything in it; deleting a task deletes its subtasks.
+**Deleting** is final on the server: the item is gone, and devices learn
+about it from `deleted` in their next pull. Deleting a project deletes
+everything in it (nested projects included); deleting a task deletes its
+subtasks. If your app offers undo or a trash, keep the item locally (e.g.
+move its file to `.trash/`) and re-create it on undo with a new id: a
+deleted id is never accepted again.
 
 ## 4. Reading: lists, filters, screens
 
@@ -160,7 +164,7 @@ An **offline-first app runs these same queries on its local copy** (section
 **Conflict safety:** single-item responses carry `ETag: "<etag>"` (also the
 `etag` field).
 - Send it back as `If-Match` on `PATCH`/`DELETE`. If someone changed the item
-  meanwhile (another device, or the file in Obsidian) you get
+  meanwhile (e.g. on another device) you get
   `412 edit_conflict` instead of overwriting their change: reload and show it.
 - `GET` with `If-None-Match` answers `304` when unchanged.
 
@@ -221,8 +225,9 @@ Three endpoints:
    is safe.
 2. **Pull** with your cursor, repeating while `has_more`:
    - `reset: true`: replace all local items with the snapshot (the following
-     pages continue it). This happens on first sync, after the server
-     rebuilt its index, or when your spaces changed.
+     pages continue it). This happens on first sync, when your spaces
+     changed, after the server's database was restored, or when your cursor
+     is older than the server keeps delete markers (180 days by default).
    - Upsert every item in `changed` (pick the type by `kind`), and remove
      every id in `deleted`.
    - Save `cursor`.
@@ -280,21 +285,24 @@ restarts.
 
 ```sh
 # in the server repo
-cargo run -p pronto-server                 # http://localhost:8080, data in ./data
+docker compose -f compose.dev.yaml up -d   # Postgres on localhost:5433
+PRONTO_DATABASE_URL=postgres://pronto:pronto@localhost:5433/pronto \
+  cargo run -p pronto-server               # http://localhost:8080
 node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 ```
 
 - The Android emulator reaches the host at `http://10.0.2.2:8080`. Allow
   cleartext HTTP for that host in debug builds only.
 - Real deployments use HTTPS.
-- To start from scratch, stop the server and delete its `data/` folder.
+- To start from scratch: `docker compose -f compose.dev.yaml down -v`, then
+  up again.
 
 ## 8. Not there yet
 
 - **Sharing spaces** with other users (M7): a pull answers `reset: true`
   when your spaces change.
-- **Live sync of files edited directly in the vault** (M8): today they sync
-  after a server restart.
+- **User settings** (`theme`, `timezone`) and `pronto import`/`export`
+  (M6.5 phases 3–4).
 - **Recurring items** (`repeat`) show only their stored date (M9).
 - **Reminders, attachments** (M9).
 
@@ -302,6 +310,19 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 Newest first. Server work that changes anything above must add an entry.
 
+- **M6.5 phase 2 (no files on the server):**
+  - `path` is gone from every item: the server has no files, and your app
+    decides where its own files go (see VAULT_FORMAT.md for the layout).
+  - Spaces have no `folder` any more (`GET /me`).
+  - `space_id` in create bodies and sync mutations is typed as a UUID; a
+    malformed one is `400 invalid_body`.
+  - Deletes are final on the server (no `.trash/`); undo is up to the app.
+  - ETags are short version numbers (opaque, as before).
+  - The `409 file_unreadable` error no longer exists.
+  - A pull can answer `reset: true` when your cursor is older than the
+    delete-marker retention (`PRONTO_TOMBSTONE_DAYS`, 180 by default).
+  - The database schema changed: sign up again on a fresh database, and
+    devices do a full sync.
 - **M6.5 phase 1 (Postgres):** user, device and space ids are typed as
   UUIDs in the spec (same strings as before). Search snippets may leave out
   punctuation at the edges of the excerpt.

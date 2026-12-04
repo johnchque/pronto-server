@@ -1,10 +1,8 @@
-//! Test harness: a Pronto server in a temp folder, driven over HTTP.
+//! Test harness: a Pronto server driven over HTTP.
 //!
 //! Tests are `#[sqlx::test]` functions: each gets a fresh database on the
 //! Postgres in `DATABASE_URL` (see `compose.dev.yaml`), passed in as a pool.
 #![allow(dead_code)]
-
-use std::path::PathBuf;
 
 use axum::Router;
 use axum::body::Body;
@@ -13,12 +11,10 @@ use http_body_util::BodyExt;
 use pronto_server::config::{Config, SignupMode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tempfile::TempDir;
 use tower::ServiceExt;
 
 pub struct TestServer {
     pub app: Router,
-    pub dir: TempDir,
     pub pool: PgPool,
     pub signup: SignupMode,
 }
@@ -37,24 +33,19 @@ impl Response {
 
 impl TestServer {
     pub async fn start(pool: PgPool, signup: SignupMode) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        Self::start_in(pool, dir, signup).await
+        let app = app(pool.clone(), signup).await;
+        Self { app, pool, signup }
     }
 
-    pub async fn start_in(pool: PgPool, dir: TempDir, signup: SignupMode) -> Self {
-        let app = app(pool.clone(), dir.path().to_path_buf(), signup).await;
-        Self { app, dir, pool, signup }
-    }
-
-    /// A second server instance on the same database and folder, as when
-    /// several servers run behind a load balancer.
+    /// A second server instance on the same database, as when several
+    /// servers run behind a load balancer.
     pub async fn second_instance(&self) -> Router {
-        app(self.pool.clone(), self.dir.path().to_path_buf(), self.signup).await
+        app(self.pool.clone(), self.signup).await
     }
 
-    /// Start a new server on the same database and folder, as after a restart.
+    /// Start a new server on the same database, as after a restart.
     pub async fn restart(self) -> Self {
-        Self::start_in(self.pool, self.dir, self.signup).await
+        Self::start(self.pool, self.signup).await
     }
 
     pub async fn request(&self, method: &str, path: &str, token: Option<&str>, body: Option<Value>) -> Response {
@@ -85,15 +76,6 @@ impl TestServer {
         self.request("DELETE", path, Some(token), None).await
     }
 
-    /// Absolute path of a file in the vault.
-    pub fn vault(&self, rel: &str) -> PathBuf {
-        self.dir.path().join("vault").join(rel)
-    }
-
-    pub fn read(&self, rel: &str) -> String {
-        std::fs::read_to_string(self.vault(rel)).unwrap_or_else(|e| panic!("reading {rel}: {e}"))
-    }
-
     pub async fn post(&self, path: &str, token: Option<&str>, body: Value) -> Response {
         self.request("POST", path, token, Some(body)).await
     }
@@ -116,11 +98,11 @@ impl TestServer {
     }
 }
 
-async fn app(pool: PgPool, data_dir: PathBuf, signup: SignupMode) -> Router {
+async fn app(pool: PgPool, signup: SignupMode) -> Router {
     let config = Config {
         database_url: String::new(),
         database_max_connections: 5,
-        data_dir,
+        tombstone_days: 180,
         bind: "127.0.0.1:0".parse().unwrap(),
         signup,
     };

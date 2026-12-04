@@ -1,11 +1,7 @@
-//! The item store in Postgres: a queryable copy of the vault, plus sync
-//! bookkeeping (the change log and per-field clocks).
+//! The item store in Postgres: projects, tasks, events and notes (the source
+//! of truth), plus sync bookkeeping (the change log and per-field clocks).
 //!
-//! The schema is in `migrations/0001_init.sql`. Until M6.5 phase 2 the vault
-//! is still the source of truth: on start the store is reconciled with the
-//! files (see `Content::open`).
-//!
-//! Paths are relative to the vault root with `/` separators.
+//! The schema is in `migrations/0001_init.sql`.
 
 use std::collections::HashMap;
 
@@ -45,7 +41,7 @@ pub struct Change {
 /// Which items to list. `None` means "don't filter on this".
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
-    pub spaces: Vec<String>,
+    pub spaces: Vec<Uuid>,
     pub kind: Option<Kind>,
     /// `Some(None)`: items without a project (for projects: top-level ones).
     pub project: Option<Option<Uuid>>,
@@ -73,6 +69,15 @@ pub struct Hit {
     pub snippet: String,
 }
 
+/// Which link to follow when walking up from an item.
+#[derive(Debug, Clone, Copy)]
+pub enum Link {
+    /// A task's parent task.
+    Parent,
+    /// The project an item (or a nested project) is in.
+    Project,
+}
+
 impl Index {
     /// Use the store in `pool` (already migrated).
     pub async fn open(pool: PgPool) -> anyhow::Result<Self> {
@@ -86,44 +91,43 @@ impl Index {
         &self.epoch
     }
 
-    /// Every item, with bodies (used to reconcile with the vault on start).
-    pub async fn all(&self) -> sqlx::Result<Vec<Item>> {
-        let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(select(true, "items i"))).fetch_all(&self.pool).await?;
-        rows.into_iter().map(Row::into_item).collect()
-    }
-
-    /// Insert or replace an item, and log the change.
-    pub async fn upsert(&self, item: &Item) -> sqlx::Result<()> {
+    /// Insert or overwrite `item`, log the change and record that `fields`
+    /// were written at `clock`, all in one transaction. Returns the item as
+    /// stored (with its new version and ETag).
+    pub async fn save(&self, item: &Item, fields: &[&str], clock: &Hlc) -> sqlx::Result<Item> {
         let mut tx = self.begin_write().await?;
-        // A stale row may still claim this path (e.g. a file replaced on disk).
-        sqlx::query("DELETE FROM items WHERE path = $1 AND id <> $2")
-            .bind(&item.path)
-            .bind(item.id)
-            .execute(&mut *tx)
-            .await?;
-        upsert_row(&mut tx, item).await?;
-        log_change(&mut tx, item.id, &item.space, item.kind, false).await?;
-        tx.commit().await
+        let version = upsert_row(&mut tx, item).await?;
+        log_change(&mut tx, item.id, item.space_id, item.kind, false).await?;
+        sqlx::query(
+            "INSERT INTO field_clocks (item_id, field, clock) SELECT $1, f, $3 FROM unnest($2::text[]) AS f
+             ON CONFLICT (item_id, field) DO UPDATE SET clock = excluded.clock",
+        )
+        .bind(item.id)
+        .bind(fields)
+        .bind(clock.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Item { etag: version.to_string(), ..item.clone() })
     }
 
     pub async fn get(&self, id: Uuid, with_body: bool) -> sqlx::Result<Option<Item>> {
-        let row: Option<Row> =
-            sqlx::query_as(AssertSqlSafe(format!("{} WHERE i.id = $1", select(with_body, "items i"))))
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<Row> = sqlx::query_as(AssertSqlSafe(format!("{} WHERE i.id = $1", select(with_body))))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         row.map(Row::into_item).transpose()
     }
 
-    /// Matching items, in path order (callers sort for display).
+    /// Matching items, in no particular order (callers sort for display).
     pub async fn list(&self, filter: &Filter) -> sqlx::Result<Vec<Item>> {
         if filter.spaces.is_empty() {
             return Ok(Vec::new());
         }
-        let mut q: QueryBuilder<Postgres> = QueryBuilder::new(select(filter.with_body, "items i"));
+        let mut q: QueryBuilder<Postgres> = QueryBuilder::new(select(filter.with_body));
         q.push(" WHERE ");
         push_filter(&mut q, filter);
-        q.push(" ORDER BY i.path");
+        q.push(" ORDER BY i.id");
         let rows: Vec<Row> = q.build_query_as().fetch_all(&self.pool).await?;
         rows.into_iter().map(Row::into_item).collect()
     }
@@ -140,73 +144,60 @@ impl Index {
         q.push(" WHERE i.search @@ q.query AND ");
         push_filter(&mut q, filter);
         // Title matches count most, then tags, then body (weights A, B, C).
-        q.push(" ORDER BY ts_rank(i.search, q.query) DESC, i.path LIMIT ").push_bind(i64::from(limit));
+        q.push(" ORDER BY ts_rank(i.search, q.query) DESC, i.id LIMIT ").push_bind(i64::from(limit));
         let rows: Vec<HitRow> = q.build_query_as().fetch_all(&self.pool).await?;
         rows.into_iter().map(|r| Ok(Hit { snippet: r.snippet, item: r.row.into_item()? })).collect()
     }
 
-    /// Ids of the direct subtasks of `id`.
-    pub async fn children(&self, id: Uuid) -> sqlx::Result<Vec<Uuid>> {
-        sqlx::query_scalar("SELECT id FROM items WHERE kind = 'task' AND parent_id = $1")
-            .bind(id)
-            .fetch_all(&self.pool)
-            .await
-    }
-
-    /// Ancestor chain of a task via `parent_id`, nearest first (bounded, so a
-    /// cycle made by hand-editing can't loop forever).
-    pub async fn parent_chain(&self, start: Uuid) -> sqlx::Result<Vec<Uuid>> {
-        let mut chain = Vec::new();
-        let mut current = Some(start);
-        while let Some(id) = current.take() {
-            if chain.contains(&id) || chain.len() > 1000 {
-                break;
-            }
-            chain.push(id);
-            let parent: Option<Option<Uuid>> = sqlx::query_scalar("SELECT parent_id FROM items WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
-            current = parent.flatten();
-        }
-        Ok(chain)
-    }
-
-    /// Remove an item, leaving a tombstone in the change log.
-    pub async fn delete(&self, id: Uuid) -> sqlx::Result<()> {
-        let mut tx = self.begin_write().await?;
-        delete_one(&mut tx, id).await?;
-        tx.commit().await
-    }
-
-    /// Remove everything inside folder `dir`, leaving tombstones.
-    pub async fn delete_under(&self, dir: &str) -> sqlx::Result<()> {
-        let mut tx = self.begin_write().await?;
-        let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM items WHERE starts_with(path, $1)")
-            .bind(format!("{dir}/"))
-            .fetch_all(&mut *tx)
-            .await?;
-        for id in ids {
-            delete_one(&mut tx, id).await?;
-        }
-        tx.commit().await
-    }
-
-    /// A folder was renamed or moved: rewrite the paths of everything in it
-    /// (each counts as a change, since `path` is part of every item).
-    pub async fn move_dir(&self, from: &str, to: &str) -> sqlx::Result<()> {
-        let mut tx = self.begin_write().await?;
-        let moved: Vec<(Uuid, String, String)> = sqlx::query_as(
-            "UPDATE items SET path = $2 || substr(path, length($1) + 1) WHERE starts_with(path, $1)
-             RETURNING id, space, kind",
+    /// `id` and everything under it: a project's contents (nested projects
+    /// included), a task's subtasks, at any depth.
+    pub async fn descendants(&self, id: Uuid) -> sqlx::Result<Vec<Uuid>> {
+        // UNION (not UNION ALL) also stops at cycles.
+        sqlx::query_scalar(
+            "WITH RECURSIVE d(id) AS (
+                 SELECT $1::uuid
+                 UNION
+                 SELECT i.id FROM items i JOIN d ON i.project_id = d.id OR i.parent_id = d.id
+             )
+             SELECT id FROM d",
         )
-        .bind(format!("{from}/"))
-        .bind(format!("{to}/"))
-        .fetch_all(&mut *tx)
-        .await?;
-        for (id, space, kind) in moved {
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// `start` and the items above it via `link`, nearest first.
+    pub async fn ancestors(&self, start: Uuid, link: Link) -> sqlx::Result<Vec<Uuid>> {
+        let column = match link {
+            Link::Parent => "parent_id",
+            Link::Project => "project_id",
+        };
+        // `CYCLE` stops the walk if links were ever made into a loop.
+        sqlx::query_scalar(AssertSqlSafe(format!(
+            "WITH RECURSIVE up(id, depth) AS (
+                 SELECT $1::uuid, 0
+                 UNION ALL
+                 SELECT i.{column}, up.depth + 1 FROM items i JOIN up ON i.id = up.id WHERE i.{column} IS NOT NULL
+             ) CYCLE id SET is_cycle USING path
+             SELECT id FROM up WHERE NOT is_cycle ORDER BY depth"
+        )))
+        .bind(start)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Delete `ids` in one transaction, leaving a marker in the change log
+    /// for each. Their field clocks go with them.
+    pub async fn delete(&self, ids: &[Uuid]) -> sqlx::Result<()> {
+        let mut tx = self.begin_write().await?;
+        let removed: Vec<(Uuid, Uuid, String)> =
+            sqlx::query_as("DELETE FROM items WHERE id = ANY($1) RETURNING id, space_id, kind")
+                .bind(ids)
+                .fetch_all(&mut *tx)
+                .await?;
+        for (id, space_id, kind) in removed {
             if let Ok(kind) = kind.parse() {
-                log_change(&mut tx, id, &space, kind, false).await?;
+                log_change(&mut tx, id, space_id, kind, true).await?;
             }
         }
         tx.commit().await
@@ -222,18 +213,55 @@ impl Index {
 
     // ---------- sync ----------
 
-    /// Highest change number so far (0 when empty).
+    /// Highest change number so far (0 when empty), counting cleared
+    /// markers: clearing must not make recent cursors look "from the future".
     pub async fn max_seq(&self) -> sqlx::Result<i64> {
-        sqlx::query_scalar("SELECT coalesce(max(seq), 0)::bigint FROM changes").fetch_one(&self.pool).await
+        sqlx::query_scalar(
+            "SELECT greatest(coalesce(max(seq), 0), (SELECT value::bigint FROM meta WHERE key = 'purged_seq'))
+             FROM changes",
+        )
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// The highest change number of a delete marker that was cleared. A
+    /// cursor before it may have missed a delete.
+    pub async fn purged_seq(&self) -> sqlx::Result<i64> {
+        let value: String =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'purged_seq'").fetch_one(&self.pool).await?;
+        Ok(value.parse().unwrap_or(0))
+    }
+
+    /// Clear delete markers older than `days`. Returns how many were cleared.
+    pub async fn purge_markers(&self, days: u32) -> sqlx::Result<u64> {
+        let mut tx = self.begin_write().await?;
+        let (count, max): (i64, Option<i64>) = sqlx::query_as(
+            "WITH gone AS (
+                 DELETE FROM changes WHERE deleted AND changed_at < now() - make_interval(days => $1) RETURNING seq
+             )
+             SELECT count(*), max(seq) FROM gone",
+        )
+        .bind(i32::try_from(days).unwrap_or(i32::MAX))
+        .fetch_one(&mut *tx)
+        .await?;
+        if let Some(max) = max {
+            sqlx::query("UPDATE meta SET value = greatest(value::bigint, $1)::text WHERE key = 'purged_seq'")
+                .bind(max)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     /// Changes after `after` in `spaces`, oldest first.
-    pub async fn changes_since(&self, after: i64, spaces: &[String], limit: u32) -> sqlx::Result<Vec<Change>> {
+    pub async fn changes_since(&self, after: i64, spaces: &[Uuid], limit: u32) -> sqlx::Result<Vec<Change>> {
         if spaces.is_empty() {
             return Ok(Vec::new());
         }
         let rows: Vec<(Uuid, i64, String, bool)> = sqlx::query_as(
-            "SELECT item_id, seq, kind, deleted FROM changes WHERE seq > $1 AND space = ANY($2) ORDER BY seq LIMIT $3",
+            "SELECT item_id, seq, kind, deleted FROM changes WHERE seq > $1 AND space_id = ANY($2)
+             ORDER BY seq LIMIT $3",
         )
         .bind(after)
         .bind(spaces)
@@ -266,20 +294,6 @@ impl Index {
         Ok(rows.into_iter().filter_map(|(field, clock)| Some((field, clock.parse().ok()?))).collect())
     }
 
-    /// Record that `fields` of `id` were written at `clock`.
-    pub async fn set_clocks(&self, id: Uuid, fields: &[&str], clock: &Hlc) -> sqlx::Result<()> {
-        sqlx::query(
-            "INSERT INTO field_clocks (item_id, field, clock) SELECT $1, f, $3 FROM unnest($2::text[]) AS f
-             ON CONFLICT (item_id, field) DO UPDATE SET clock = excluded.clock",
-        )
-        .bind(id)
-        .bind(fields)
-        .bind(clock.to_string())
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
     pub async fn last_mutation_id(&self, device_id: Uuid) -> sqlx::Result<i64> {
         let id: Option<i64> = sqlx::query_scalar("SELECT last_mutation_id FROM sync_clients WHERE device_id = $1")
             .bind(device_id)
@@ -306,17 +320,18 @@ impl Index {
 async fn log_change(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
-    space: &str,
+    space_id: Uuid,
     kind: Kind,
     deleted: bool,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO changes (item_id, seq, space, kind, deleted) VALUES ($1, nextval('change_seq'), $2, $3, $4)
-         ON CONFLICT (item_id) DO UPDATE SET seq = excluded.seq, space = excluded.space,
-                                             kind = excluded.kind, deleted = excluded.deleted",
+        "INSERT INTO changes (item_id, seq, space_id, kind, deleted, changed_at)
+         VALUES ($1, nextval('change_seq'), $2, $3, $4, now())
+         ON CONFLICT (item_id) DO UPDATE SET seq = excluded.seq, space_id = excluded.space_id, kind = excluded.kind,
+                                             deleted = excluded.deleted, changed_at = excluded.changed_at",
     )
     .bind(id)
-    .bind(space)
+    .bind(space_id)
     .bind(kind.as_str())
     .bind(deleted)
     .execute(&mut **tx)
@@ -324,31 +339,17 @@ async fn log_change(
     Ok(())
 }
 
-/// Remove a row and log the deletion. Its field clocks go with it.
-async fn delete_one(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<()> {
-    let row: Option<(String, String)> = sqlx::query_as("DELETE FROM items WHERE id = $1 RETURNING space, kind")
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?;
-    if let Some((space, kind)) = row
-        && let Ok(kind) = kind.parse()
-    {
-        log_change(tx, id, &space, kind, true).await?;
-    }
-    Ok(())
-}
-
-/// Every item column, selected from `from` (which must alias items as `i`).
-const COLUMNS: &str = "i.id, i.kind, i.space, i.path, i.project_id, i.title, i.section, i.parent_id, i.status,
+/// Every item column, from `items i`.
+const COLUMNS: &str = "i.id, i.kind, i.space_id, i.project_id, i.title, i.section, i.parent_id, i.status,
     i.priority, i.due, i.scheduled, i.duration, i.completed, i.start_at, i.end_at, i.timezone, i.location, i.repeat,
-    i.color, i.sections, i.created, i.updated_at, i.etag, i.extra, i.tags";
+    i.color, i.sections, i.created, i.updated_at, i.version, i.extra, i.tags";
 
 fn body_column(with_body: bool) -> &'static str {
     if with_body { "i.body" } else { "NULL" }
 }
 
-fn select(with_body: bool, from: &str) -> String {
-    format!("SELECT {COLUMNS}, {} AS body FROM {from}", body_column(with_body))
+fn select(with_body: bool) -> String {
+    format!("SELECT {COLUMNS}, {} AS body FROM items i", body_column(with_body))
 }
 
 /// Search select over `items i` and the query `q.query`; the caller adds the
@@ -366,7 +367,7 @@ fn search_select(with_body: bool) -> String {
 
 /// `WHERE` conditions for `filter`, on table alias `i`.
 fn push_filter(q: &mut QueryBuilder<Postgres>, filter: &Filter) {
-    q.push("i.space = ANY(").push_bind(filter.spaces.clone()).push(")");
+    q.push("i.space_id = ANY(").push_bind(filter.spaces.clone()).push(")");
     if let Some(kind) = filter.kind {
         q.push(" AND i.kind = ").push_bind(kind.as_str());
     }
@@ -454,8 +455,7 @@ fn priority_from_rank(rank: i16) -> Option<Priority> {
 struct Row {
     id: Uuid,
     kind: String,
-    space: String,
-    path: String,
+    space_id: Uuid,
     project_id: Option<Uuid>,
     title: String,
     section: Option<String>,
@@ -475,7 +475,7 @@ struct Row {
     sections: Option<Vec<String>>,
     created: Option<String>,
     updated_at: DateTime<Utc>,
-    etag: String,
+    version: i64,
     extra: Json<Map<String, Value>>,
     tags: Vec<String>,
     body: Option<String>,
@@ -499,8 +499,7 @@ impl Row {
             id: self.id,
             kind: self.kind.parse().map_err(|()| decode(format!("bad kind {:?}", self.kind)))?,
             title: self.title,
-            space: self.space,
-            path: self.path,
+            space_id: self.space_id,
             project_id: self.project_id,
             parent_id: self.parent_id,
             status: self.status.and_then(|s| s.parse().ok()),
@@ -521,39 +520,40 @@ impl Row {
             extra: self.extra.0,
             created: when(self.created),
             updated_at: self.updated_at,
-            etag: self.etag,
+            etag: self.version.to_string(),
             body: self.body,
         })
     }
 }
 
-/// Insert `item`, or overwrite the row with its id.
-async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Result<()> {
+/// Insert `item`, or overwrite the row with its id. Returns the row's new
+/// version.
+async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Result<i64> {
     let text = |w: Option<When>| w.map(|w| w.to_string());
     let sections = (item.kind == Kind::Project).then(|| item.sections.clone());
     let tag_keys: Vec<String> = item.tags.iter().map(|t| t.to_lowercase()).collect();
-    sqlx::query(
-        "INSERT INTO items (id, kind, space, path, project_id, title, section, parent_id, status, priority,
+    sqlx::query_scalar(
+        "INSERT INTO items (id, kind, space_id, project_id, title, section, parent_id, status, priority,
                             due, scheduled, duration, completed, start_at, end_at, timezone, location, repeat,
-                            color, sections, created, updated_at, etag, extra, tags, tag_keys, tags_text, body)
+                            color, sections, created, updated_at, version, extra, tags, tag_keys, tags_text, body)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                 $21, $22, $23, $24, $25, $26, $27, $28, $29)
+                 $21, $22, 1, $23, $24, $25, $26, $27)
          ON CONFLICT (id) DO UPDATE SET
-             kind = excluded.kind, space = excluded.space, path = excluded.path,
+             kind = excluded.kind, space_id = excluded.space_id,
              project_id = excluded.project_id, title = excluded.title, section = excluded.section,
              parent_id = excluded.parent_id, status = excluded.status, priority = excluded.priority,
              due = excluded.due, scheduled = excluded.scheduled, duration = excluded.duration,
              completed = excluded.completed, start_at = excluded.start_at, end_at = excluded.end_at,
              timezone = excluded.timezone, location = excluded.location, repeat = excluded.repeat,
              color = excluded.color, sections = excluded.sections, created = excluded.created,
-             updated_at = excluded.updated_at, etag = excluded.etag, extra = excluded.extra,
+             updated_at = excluded.updated_at, version = items.version + 1, extra = excluded.extra,
              tags = excluded.tags, tag_keys = excluded.tag_keys, tags_text = excluded.tags_text,
-             body = excluded.body",
+             body = excluded.body
+         RETURNING version",
     )
     .bind(item.id)
     .bind(item.kind.as_str())
-    .bind(&item.space)
-    .bind(&item.path)
+    .bind(item.space_id)
     .bind(item.project_id)
     .bind(&item.title)
     .bind(&item.section)
@@ -573,15 +573,13 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
     .bind(sections)
     .bind(text(item.created))
     .bind(item.updated_at)
-    .bind(&item.etag)
     .bind(Json(&item.extra))
     .bind(&item.tags)
     .bind(tag_keys)
     .bind(item.tags.join(" "))
     .bind(item.body.as_deref().unwrap_or(""))
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .fetch_one(&mut **tx)
+    .await
 }
 
 #[cfg(test)]

@@ -44,8 +44,8 @@ pub use crate::error::ErrorBody;
 #[openapi(
     info(
         title = "Pronto API",
-        description = "Self-hostable server for tasks, events and notes. Content lives in a vault of \
-                       Markdown files; see docs/VAULT_FORMAT.md.\n\n\
+        description = "Self-hostable server for tasks, events and notes, synced across devices. \
+                       How to build an app on it: docs/CLIENT_GUIDE.md.\n\n\
                        Authenticate with `Authorization: Bearer <token>` (from signup or login). \
                        Errors are always `{\"error\": {\"code\", \"message\"}}`; branch on `code`."
     ),
@@ -55,7 +55,7 @@ pub use crate::error::ErrorBody;
         (name = "auth", description = "Signup, login, logout"),
         (name = "account", description = "Your account and devices"),
         (name = "admin", description = "Server administration"),
-        (name = "projects", description = "Projects: folders with an overview doc, sections and settings"),
+        (name = "projects", description = "Projects: containers with an overview doc, sections and settings"),
         (name = "tasks", description = "Tasks. Today and overdue: `status=todo&date_to=<today>`"),
         (name = "events", description = "Events. A day's agenda: `from=<day>&to=<day>`"),
         (name = "notes", description = "Notes: documents, alone or in a project"),

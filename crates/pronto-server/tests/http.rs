@@ -30,7 +30,7 @@ async fn items_carry_an_etag_in_body_and_header(pool: PgPool) {
     let (s, t) = setup(pool).await;
     let task = create_task(&s, &t, "Water plants").await;
     let etag = task["etag"].as_str().unwrap();
-    assert_eq!(etag.len(), 16);
+    assert!(!etag.is_empty());
 
     let url = format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
     let got = s.get(&url, &t).await;
@@ -71,24 +71,31 @@ async fn stale_if_match_is_rejected_instead_of_overwriting(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn edits_made_in_other_tools_are_detected(pool: PgPool) {
+async fn edits_synced_from_other_devices_are_detected(pool: PgPool) {
     let (s, t) = setup(pool).await;
     let task = create_task(&s, &t, "Water plants").await;
-    let url = format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
+    let id = task["id"].as_str().unwrap();
+    let url = format!("/api/v1/tasks/{id}");
     let etag = quoted(task["etag"].as_str().unwrap());
 
-    // Someone edits the file in Obsidian. The index doesn't know yet, but
-    // the check compares against the file on disk.
-    let path = "john/Inbox/Water plants.md";
-    std::fs::write(s.vault(path), s.read(path) + "Only the ferns.\n").unwrap();
+    // Another device pushes an edit through sync.
+    let at = format!("{:016}-0000-phone", chrono::Utc::now().timestamp_millis() + 1000);
+    let pushed = s
+        .post(
+            "/api/v1/sync",
+            Some(&t),
+            json!({ "mutations": [{ "id": 1, "op": "update", "kind": "task", "item_id": id, "at": at,
+                    "fields": { "body": "Only the ferns.\n" } }] }),
+        )
+        .await;
+    assert_eq!(pushed.body["results"][0]["status"], "applied", "{}", pushed.body);
 
     let res = s.send("PATCH", &url, Some(&t), Some(json!({ "priority": "low" })), &[("if-match", &etag)]).await;
     assert_eq!(res.status, StatusCode::PRECONDITION_FAILED);
-    assert!(s.read(path).ends_with("Only the ferns.\n"));
-
     let del = s.send("DELETE", &url, Some(&t), None, &[("if-match", &etag)]).await;
     assert_eq!(del.status, StatusCode::PRECONDITION_FAILED);
-    assert!(s.vault(path).exists(), "not deleted");
+    let now = s.get(&url, &t).await.body;
+    assert_eq!(now["body"], "Only the ferns.\n", "not overwritten, not deleted");
 }
 
 #[sqlx::test]

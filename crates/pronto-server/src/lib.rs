@@ -8,9 +8,9 @@ mod content;
 mod db;
 mod error;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use anyhow::Context;
 use sqlx::PgPool;
 use tracing::{info, warn};
 
@@ -23,7 +23,7 @@ pub struct AppState {
     pub login_limiter: auth::LoginLimiter,
 }
 
-/// Connect to the database, prepare the data folder, and return the app.
+/// Connect to the database and return the app.
 pub async fn build(config: Config) -> anyhow::Result<axum::Router> {
     let db = db::connect(&config).await?;
     build_with(config, db).await
@@ -33,27 +33,30 @@ pub async fn build(config: Config) -> anyhow::Result<axum::Router> {
 /// fresh database per test). Applies migrations.
 pub async fn build_with(config: Config, db: PgPool) -> anyhow::Result<axum::Router> {
     db::migrate(&db).await?;
-    std::fs::create_dir_all(config.vault_dir())
-        .with_context(|| format!("creating vault folder {}", config.vault_dir().display()))?;
-    let (content, report) = content::Content::open(config.vault_dir(), db.clone()).await?;
-    log_vault_report(&db, &report).await?;
+    let content = content::Content::open(db.clone()).await?;
     let state = Arc::new(AppState { config, db, content, login_limiter: Default::default() });
+    purge_markers(&state).await;
+    tokio::spawn(purge_markers_daily(Arc::downgrade(&state)));
     Ok(api::router(state))
 }
 
-/// Report problems found while indexing the vault.
-async fn log_vault_report(db: &PgPool, report: &pronto_vault::ScanReport) -> anyhow::Result<()> {
-    info!(spaces = report.spaces.len(), files = report.files.len(), "vault indexed");
-    for e in &report.errors {
-        warn!(path = %e.path.display(), "skipped: {}", e.message);
+/// Clear delete markers older than `PRONTO_TOMBSTONE_DAYS`.
+async fn purge_markers(state: &AppState) {
+    match state.content.purge_markers(state.config.tombstone_days).await {
+        Ok(0) => {}
+        Ok(n) => info!(markers = n, days = state.config.tombstone_days, "cleared old delete markers"),
+        Err(e) => warn!("clearing old delete markers failed: {e:?}"),
     }
-    for f in &report.files {
-        for w in &f.warnings {
-            warn!(path = %f.path.display(), "{w}");
-        }
+}
+
+/// Runs until the app is dropped (it only holds a weak reference, so it
+/// doesn't keep the app and its database connections alive).
+async fn purge_markers_daily(state: Weak<AppState>) {
+    let mut every_day = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+    every_day.tick().await; // The first tick is immediate; startup already ran it.
+    loop {
+        every_day.tick().await;
+        let Some(state) = state.upgrade() else { return };
+        purge_markers(&state).await;
     }
-    for folder in accounts::unclaimed_folders(db, &report.spaces).await? {
-        warn!(%folder, "vault folder isn't a space yet: nobody can see it (sign up with this username to adopt it)");
-    }
-    Ok(())
 }

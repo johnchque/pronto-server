@@ -2,90 +2,79 @@
 
 Pronto is a self-hostable server for tasks, events and notes. It is the single
 backend for every client (native Android, native macOS, web). It is designed to
-be run by anyone, in one Docker container, on a small EU VPS or a Raspberry Pi.
+be run by anyone with Docker and Postgres, on a small EU VPS or a Raspberry Pi.
 
 How to build on this design day to day: [CONVENTIONS.md](CONVENTIONS.md).
+Why it stores data in a database since M6.5: [M6.5_DATABASE.md](M6.5_DATABASE.md).
 
 ## Principles
 
-1. **File over app.** Your data is a folder of plain Markdown files (the *vault*).
-   Everything else the server stores about content is a cache that can be
-   deleted and rebuilt from the vault.
+1. **File over app, on your devices.** Apps keep your data as plain Markdown
+   files where that makes sense (the Mac and Android apps keep a *vault*
+   in [the vault format](VAULT_FORMAT.md)), so you can open it in Obsidian or
+   any editor. The server is a database that keeps every device in sync; it
+   has no files. `pronto export` writes everything as a vault at any time.
 2. **Offline-first clients.** Every client keeps a full local copy and syncs
    changes. The server is the meeting point, not a remote control.
-3. **One container.** API, sync push and the web app are served by one binary.
-4. **Boring, documented contracts.** The vault format (`VAULT_FORMAT.md`) and
-   the HTTP API (OpenAPI, generated from code) are the two things clients
-   depend on.
+3. **The server holds the rules.** Filters, time zones, search, merging and
+   permissions run on the server, so every app agrees.
+4. **Boring, documented contracts.** The HTTP API (OpenAPI, generated from
+   code, explained in [CLIENT_GUIDE.md](CLIENT_GUIDE.md)) and the vault format
+   are the two things clients depend on.
 
-## Data on disk
+## Where data lives
 
 ```text
-/data/
-  vault/                 THE DATA. Markdown + attachments. Back this up.
-    john/                a space (personal space of user "john")
-    ana/
-    john-and-ana/        a shared space
-Postgres (PRONTO_DATABASE_URL)
-  accounts               users, password hashes, device tokens, spaces +
-                         memberships. Back this up.
-  items, search          a queryable copy of the vault, kept across restarts
-                         and reconciled with vault/ on start
-  sync                   change log, field clocks, per-device state
+Postgres (PRONTO_DATABASE_URL)        THE DATA. Back this up (pg_dump).
+  accounts      users, password hashes, device tokens, spaces + memberships
+  items         projects, tasks, events, notes (with full-text search)
+  sync          change log (with delete markers), field clocks, per-device state
+
+Each device                           its own copy: Markdown files (Mac,
+                                      Android) or browser storage (web)
 ```
 
-| Store       | Holds                                  | Lose it?                        |
-|-------------|----------------------------------------|---------------------------------|
-| `vault/`    | all content                            | data loss                       |
-| Postgres    | accounts, item copy, sync bookkeeping  | users re-register; devices do a full sync |
-
-> **M6.5 in progress** ([plan](M6.5_DATABASE.md)): Postgres replaced the two
-> SQLite files (phase 1). In phase 2 the database becomes the source of
-> truth, the server stops writing files, and the files live on the devices.
-
-Rule: **if a piece of content isn't in the vault, it's cache.**
+The server needs no data folder. Encryption at rest comes from the layer
+below Postgres (an encrypted disk, or a managed database's storage
+encryption) plus encrypted backups; the server can read the data while it
+runs, because filtering, search and merging need it.
 
 ## Spaces and sharing
 
-A **space** is a top-level folder of the vault and the unit of access control.
+A **space** is a group of items with its own members, and the unit of access
+control.
 
 - Each user gets a personal space on signup.
 - A shared space has several members (e.g. you and your partner), all of whom
   can read and edit everything in it.
-- "Share this project" = move the project folder into a shared space. Moving is
-  safe because every file carries a stable `id`.
+- "Share this project" = move the project into a shared space (M7).
 
 Per-project permissions inside a space are deliberately out of scope: spaces
-cover "share some projects with my partner" with one simple rule, and map
-cleanly onto folders (you can sync just one space to a laptop with Syncthing).
+cover "share some projects with my partner" with one simple rule.
 
 ## Content model
 
-Everything is a Markdown file with frontmatter. See `VAULT_FORMAT.md`.
+Four kinds of item, each with its own API type:
 
-- **project**: a folder that contains a `type: project` file (`_project.md`).
-  That file holds the project's metadata and its body is the overview doc.
-  Folders are named with a slug set once at creation, so renaming a project
-  never moves files. Projects nest by nesting folders.
-- **task**: something to do (status, due, scheduled, duration, priority, repeat, subtasks).
+- **project**: a container with its own metadata (color, sections) and an
+  overview document in its body. Projects nest (`project_id`).
+- **task**: something to do (status, due, scheduled, duration, priority,
+  repeat, subtasks).
 - **event**: something that happens at a time (start, end, location).
-- **note**: any other Markdown: docs, meeting notes, references. A file with no
-  frontmatter is a note, so anything you drop into the vault just works.
+- **note**: a document: meeting notes, references, anything to keep.
 
-An item belongs to the nearest enclosing project folder, or to no project.
+Every item has a title, tags, a Markdown body, and `extra`: properties
+Pronto doesn't interpret (e.g. extra frontmatter from a device's files),
+kept as-is. An item belongs to one project or none.
 
 ## How a write flows
 
 ```text
-client ──HTTP──▶ server ──▶ write .md atomically (temp file + rename)
-                        ──▶ update index.db, log the change, stamp field clocks
-                        ──▶ push "changes available" to other devices (SSE)
-
-editor/Obsidian/git ──▶ file changes ──▶ watcher (phase 2) parses file,
-                        diffs against index, appends changed fields to sync log
+device ──REST or sync push──▶ server ──▶ one transaction: write the row,
+                                           log the change, stamp field clocks
+                                      ──▶ tell other devices "pull" (SSE)
+other devices ──pull──▶ changed items ──▶ each writes its own files / storage
 ```
-
-The server ignores watcher events caused by its own writes (content hash).
 
 ## Sync
 
@@ -97,14 +86,18 @@ Code: `content/sync.rs` (rules), `api/sync.rs` (HTTP).
   current state (with bodies), plus deleted ids. The change log keeps only
   each item's latest change, so a device that was away for a month gets one
   entry per changed item. No cursor, or a cursor the server can't continue
-  (rebuilt index, the user's spaces changed, cursor ahead of the log), gives
-  `reset: true` and a full snapshot.
+  (restored database, the user's spaces changed, a cursor ahead of the log,
+  or one older than the delete-marker retention), gives `reset: true` and a
+  full snapshot.
 - **Push** `POST /sync`: numbered mutations (create / update / delete) with
   the time each edit was made. The server records the last mutation id
   applied per device, so retried pushes apply once. Each mutation gets its
   own result; invalid ones are rejected without blocking the rest.
 - **Events** `GET /sync/events`: a Server-Sent Events stream saying "pull now".
 - **Ids** are UUIDv7 made by the device, so offline creates need no mapping.
+- **Ordering**: every write that logs a change takes an advisory lock before
+  drawing its change number, so numbers become visible in order and pulls
+  never skip a change, even with several server instances.
 
 **Conflicts** are resolved per field, latest edit wins, using hybrid logical
 clocks (`content/hlc.rs`):
@@ -114,20 +107,21 @@ clocks (`content/hlc.rs`):
   device syncs first. Re-sending the same edit changes nothing.
 - Device clocks may be wrong: timestamps more than 60 s ahead of the server
   are pulled back to the server's time, so no device wins forever.
-- Edits through the REST API and edits found in files (Obsidian, while the
-  server was off) are stamped with the server's clock.
+- Edits through the REST API are stamped with the server's clock.
 - **Text is never lost**: when two devices edit the same body concurrently,
   the losing text is saved as a note "<title> (conflict from <device>)" with
   `conflict_of` pointing at the original. (Obsidian Sync's automatic merging
   is known to duplicate or lose text; a careful three-way merge may come
   later.)
 - **Delete wins**: edits to a deleted item are dropped and its id isn't
-  reused. The file stays in `.trash/`.
+  reused. Deleting a project deletes everything in it; deleting a task
+  deletes its subtasks.
 
-**Restarts**: the database (with the change log, clocks and per-device
-state) survives restarts. On start, the server compares it with the vault and turns
-every difference (files edited, added, moved or removed while it was off)
-into changes devices will pull.
+**Deletes** remove the rows and leave a marker (id, space, kind, change
+number; no content) so devices that were offline learn about them. Markers
+older than `PRONTO_TOMBSTONE_DAYS` (default 180) are cleared on start and
+daily; a device away longer does one full sync. Restoring deleted things is
+each app's job (e.g. the Mac app keeps its own `.trash`).
 
 ## API design
 
@@ -141,8 +135,8 @@ the apps run the same queries on their local copy.
 
 In storage all four kinds are one `items` table (single-table inheritance,
 with `CHECK` constraints and partial indexes per kind), because they share
-most fields and are queried together (search, project contents, folder
-moves, the sync log). The API and the storage are shaped independently.
+most fields and are queried together (search, project contents, the sync
+log). The API and the storage are shaped independently.
 
 ## Schemas before 1.0
 
@@ -150,7 +144,7 @@ Until version 1.0 is tagged, database schemas change without migrations:
 
 - The database has a single setup file (`migrations/0001_init.sql`) that is
   edited in place. If it changes, the server refuses to start with a message
-  to drop and recreate the database. The vault is never affected.
+  to drop and recreate the database (`pronto export` first keeps the data).
 - A recreated or restored database has a new sync *epoch*, so devices do one
   full sync.
 
@@ -164,8 +158,7 @@ From 1.0 on, every schema change ships as a new, numbered migration.
   its SHA-256 hash is stored. Changing the password logs out other devices.
 - Signup is `closed` by default: only the first user can sign up and becomes
   admin; the admin creates other accounts. `PRONTO_SIGNUP=open` allows anyone.
-- Signing up creates the personal space `vault/<username>/`, adopting the
-  folder if it already exists.
+- Signing up creates the user's personal space.
 - Invite links to add your partner to a server and a shared space.
 - OIDC can come later for people who already run an identity provider.
 
@@ -173,8 +166,8 @@ From 1.0 on, every schema change ships as a new, numbered migration.
 
 | Crate           | Role                                                            |
 |-----------------|-----------------------------------------------------------------|
-| `pronto-vault`  | The vault format: parse/write Markdown + frontmatter, scan a vault, resolve spaces and projects, atomic writes. No server dependencies. |
-| `pronto-server` | Axum HTTP server: auth, API, sync, index, watcher, serves the web app. |
+| `pronto-vault`  | The vault format: parse/write Markdown + frontmatter, scan a vault, file names, atomic writes. Used by import/export, and the reference for the apps' file code. No server dependencies. |
+| `pronto-server` | Axum HTTP server: auth, API, sync, Postgres store. |
 
 ## Roadmap
 
@@ -201,11 +194,11 @@ Each milestone ends with something usable and tested.
 | M6.5 | Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Plan: [M6.5_DATABASE.md](M6.5_DATABASE.md) | Two devices sync with no files on the server |
 | M7 | Sharing: shared spaces, invites, move project between spaces | Your partner edits a shared project |
 
-### Phase 3: file over app, fully
+### Phase 3: file over app, on every device
 
 | # | Milestone | Done when |
 |---|-----------|-----------|
-| M8 | Live file watcher: edits from Obsidian/editors/git sync to all devices | Edit a file in Obsidian, see it on the phone |
+| M8 | Apps watch their own vault folder: edits from Obsidian/editors turn into sync mutations (no server change) | Edit a file in Obsidian on the Mac, see it on the phone |
 | M9 | Recurring tasks (RRULE), reminders, attachments | Weekly task regenerates on completion |
 | M10 | Second native client + web app served by the server | All three clients on one server |
 
