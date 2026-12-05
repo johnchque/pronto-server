@@ -20,7 +20,7 @@ sha2 = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "json"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "timeout", "request-id", "compression-gzip", "set-header", "sensitive-headers"] }
-utoipa = { version = "5", features = ["uuid", "preserve_order", "preserve_path_order", "non_strict_integers"] }
+utoipa = { version = "6", features = ["uuid", "preserve_order", "preserve_path_order", "non_strict_integers"] }
 utoipa-axum = "0.2"
 deunicode = "1"
 # Dates, times and time zones. The IANA time zone database is compiled in
