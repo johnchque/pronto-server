@@ -24,6 +24,9 @@ docker compose up -d --build    # waits for Postgres, then serves on :8080
 curl localhost:8080/api/v1/server
 ```
 
+Health checks: `GET /healthz` answers while the process runs (use it for
+restarts); `GET /readyz` also checks the database (use it for monitoring).
+
 **Deploying it** (Koyeb + Aiven, a VPS, HTTPS, backups, encryption,
 upgrades): [docs/DEPLOY.md](docs/DEPLOY.md).
 
@@ -48,7 +51,10 @@ PRONTO_DATABASE_URL=postgres://pronto:pronto@localhost:5433/pronto \
 ## API (v1)
 
 All under `/api/v1`. Authenticated endpoints take `Authorization: Bearer <token>`.
-Errors look like `{"error": {"code": "…", "message": "…"}}`.
+Errors look like `{"error": {"code": "…", "message": "…"}}`; the status codes
+and what apps should do are listed in
+[CLIENT_GUIDE.md](docs/CLIENT_GUIDE.md#1-basics). Under heavy load, login and
+signup may answer `503 busy` with `Retry-After`.
 
 | Method & path               | Auth  | What it does                                        |
 |-----------------------------|-------|-----------------------------------------------------|
@@ -111,9 +117,9 @@ answers `304` when nothing changed.
 
 | Method & path       | What it does |
 |---------------------|--------------|
-| `GET /sync?cursor=` | Changes since your cursor (full snapshot without one, `reset: true`): `changed` items with bodies, `deleted` ids, next `cursor`, `has_more`, your `last_mutation_id`, the server `clock` |
-| `POST /sync`        | `{mutations: [{id, op, kind, item_id, at, seen?, space_id?, fields?}]}`: edits made on the device, each with its own result (`applied`, `partial`, `superseded`, `deleted`, `duplicate`, `rejected`) |
-| `GET /sync/events`  | Server-Sent Events: a `changes` event means "pull now" |
+| `GET /sync?cursor=` | Changes since your cursor (full snapshot without one, `reset: true`): `changed` items with bodies, `deleted` ids, next `cursor`, `has_more`, your `last_mutation_id`, the server `clock`, and your `settings` when they changed |
+| `POST /sync`        | `{mutations: [{id, op, kind, item_id, at, seen?, space_id?, fields?}], settings?: {at, fields}}`: edits made on the device, each with its own result (`applied`, `partial`, `superseded`, `deleted`, `duplicate`, `rejected`). Up to 16 MB; bigger gets `413 payload_too_large`, so send fewer at once |
+| `GET /sync/events`  | Server-Sent Events: a `changes` event (`{"space_id"}`, `{"settings": true}` or `{}`) means "pull now" |
 
 A client loop: keep an outbox of mutations (ids 1, 2, 3…, `at` from a
 hybrid logical clock with your device id), push it, then pull until
@@ -173,8 +179,8 @@ docker compose run --rm --user "$(id -u):$(id -g)" -v ./backup:/backup pronto ex
 (login, Inbox, Today, Upcoming, projects, search, editing):
 
 ```sh
-cargo run -p pronto-server            # terminal 1
-node examples/showcase/serve.mjs      # terminal 2 → http://localhost:5173
+docker compose up -d --build          # the server on :8080 (see Run)
+node examples/showcase/serve.mjs      # → http://localhost:5173
 ```
 
 ## Building an app
@@ -192,7 +198,9 @@ The API is described by an OpenAPI 3.1 spec generated from the code:
   stale; refresh with `UPDATE_OPENAPI=1 cargo test --test openapi`)
 - printed by `pronto openapi`
 
-Generate a client for the native apps from `docs/openapi.json`:
+Apps can write their models by hand and check them against
+`docs/openapi.json` in a test (what the Android app does: generators handle
+"absent vs `null`" in updates poorly), or generate a client from it:
 
 ```sh
 # Android (Kotlin + kotlinx.serialization), with openapi-generator (needs Java)
@@ -221,7 +229,10 @@ cargo fmt --all && cargo clippy --all-targets -- -D warnings
 Each API test gets its own fresh database (`#[sqlx::test]`) on the server in
 `DATABASE_URL`, which `.cargo/config.toml` points at the development
 database. CI (`.github/workflows/ci.yml`) runs format, clippy and tests
-against Postgres 18 and 19, then builds the Docker image and smoke-tests it.
+against Postgres 18 and 19, checks dependencies with `cargo-deny`
+(`deny.toml`: security advisories, unmaintained crates, licenses), then builds
+the Docker image and smoke-tests it with `docker compose`. Dependabot opens
+weekly pull requests for Rust crates, GitHub Actions and the Docker image.
 
 All code is in `crates/pronto-server` (the `pronto` binary); its modules
 are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#crates).
