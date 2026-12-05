@@ -7,6 +7,8 @@ pub mod config;
 mod content;
 mod db;
 mod error;
+pub mod model;
+mod vault;
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -114,7 +116,7 @@ pub mod transfer {
             .await?
             .into_iter()
             .map(|s| {
-                let base = s.owner.unwrap_or_else(|| pronto_vault::title::slug(&s.name));
+                let base = s.owner.unwrap_or_else(|| crate::vault::title::slug(&s.name));
                 let folder = (1..)
                     .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
                     .find(|f| taken.insert(f.to_lowercase()))

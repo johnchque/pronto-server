@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::hlc::Hlc;
-use super::index::SettingsRow;
 use super::patch::{Nullable, nullable};
+use super::store::SettingsRow;
 use super::{Content, ContentError, Result};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -90,7 +90,7 @@ pub struct SettingsOutcome {
 
 impl Content {
     pub async fn settings(&self, user: Uuid) -> Result<Settings> {
-        Ok(Settings::from_row(self.index.settings(user).await?.as_ref()))
+        Ok(Settings::from_row(self.store.settings(user).await?.as_ref()))
     }
 
     /// Change `user`'s settings. `at` is when the edit was made on a device
@@ -111,7 +111,7 @@ impl Content {
             ));
         }
         let _guard = self.write_lock.lock().await;
-        let stored = self.index.settings(user).await?;
+        let stored = self.store.settings(user).await?;
         let current = Settings::from_row(stored.as_ref());
         if if_match.is_some_and(|expected| expected != current.etag) {
             return Err(ContentError::Conflict);
@@ -154,8 +154,8 @@ impl Content {
         if !written {
             return Ok(SettingsOutcome { settings: current, ignored, written });
         }
-        let saved = self.index.save_settings(user, &row).await?;
-        self.notify(user);
+        let saved = self.store.save_settings(user, &row).await?;
+        self.notify(super::Changed::Settings(user));
         Ok(SettingsOutcome { settings: Settings::from_row(Some(&saved)), ignored, written })
     }
 }

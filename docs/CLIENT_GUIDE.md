@@ -239,6 +239,9 @@ Three endpoints:
    On a network error or 5xx, keep everything and retry later: pushing again
    is safe.
 
+   A push body may be up to 16 MB. If you get `413`, send fewer mutations
+   per request (e.g. halve the batch) and continue.
+
    A pending settings change goes in the same request:
    `"settings": {"at": "<hlc>", "fields": {"theme": "dark"}}`. Its result is
    in `settings`: `applied`, `partial` or `superseded` (names in `ignored`),
@@ -332,6 +335,8 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 Newest first. Server work that changes anything above must add an entry.
 
+- **Review (Dec 2026):** a sync push may be up to 16 MB (other requests
+  2 MB); a bigger push gets `413`, so send fewer mutations at once.
 - **M6.5 phase 4 (settings):** `GET`/`PATCH /me/settings` (`theme`,
   `timezone`); `settings` in pulls (when changed, and on full syncs) and in
   pushes; `{"settings": true}` events. Lists without `tz` use the

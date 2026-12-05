@@ -118,3 +118,20 @@ impl From<JsonRejection> for ApiError {
         Self::new(status, "invalid_body", rejection.body_text())
     }
 }
+
+/// How content errors look over HTTP.
+impl From<crate::content::ContentError> for ApiError {
+    fn from(e: crate::content::ContentError) -> Self {
+        use crate::content::ContentError;
+        match e {
+            ContentError::NotFound => ApiError::not_found(),
+            ContentError::Invalid { code, message } => ApiError::bad_request(code, message),
+            ContentError::Conflict => ApiError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "edit_conflict",
+                "This item changed since you loaded it. Reload it and try again.",
+            ),
+            ContentError::Internal(e) => e.into(),
+        }
+    }
+}

@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,16 +21,17 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use pronto_vault::{Kind, Priority, Status};
+use crate::model::{Kind, Priority, Status};
 
+use super::etag::{etag_header, with_etag};
 use super::resources::*;
 use super::{ErrorBody, Json, Path, Query};
 use crate::AppState;
 use crate::accounts::{self, SpaceAccess};
 use crate::auth::AuthUser;
-use crate::content::index::Filter;
 use crate::content::patch::ItemPatch;
-use crate::content::{ContentError, Item, dates};
+use crate::content::store::Filter;
+use crate::content::{Item, dates};
 use crate::error::{ApiError, ApiResult};
 
 // ---------- shared plumbing ----------
@@ -141,21 +142,6 @@ async fn accessible<R: Resource>(state: &AppState, auth: &AuthUser, id: Uuid, wi
         return Err(ApiError::not_found());
     }
     Ok(item)
-}
-
-/// An etag from `If-Match` / `If-None-Match`, without quotes or `W/`.
-/// `*` (any version) counts as no condition.
-pub(super) fn etag_header(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
-    let value = headers.get(name)?.to_str().ok()?.trim();
-    let tag = value.strip_prefix("W/").unwrap_or(value).trim_matches('"');
-    (!tag.is_empty() && tag != "*").then(|| tag.to_owned())
-}
-
-fn with_etag(mut response: Response, etag: &str) -> Response {
-    if let Ok(value) = HeaderValue::from_str(&format!("\"{etag}\"")) {
-        response.headers_mut().insert(header::ETAG, value);
-    }
-    response
 }
 
 /// One resource as JSON, with its `ETag` header.
@@ -662,19 +648,4 @@ pub async fn search(
         Filter { spaces, project: q.project_id.map(Some), kind: q.kind, status: q.status, ..Filter::default() };
     let hits = state.content.search(&q.q, &filter, limit).await?;
     Ok(Json(hits.into_iter().map(|h| SearchHit { item: AnyItem::build(h.item), snippet: h.snippet }).collect()))
-}
-
-impl From<ContentError> for ApiError {
-    fn from(e: ContentError) -> Self {
-        match e {
-            ContentError::NotFound => ApiError::not_found(),
-            ContentError::Invalid { code, message } => ApiError::bad_request(code, message),
-            ContentError::Conflict => ApiError::new(
-                StatusCode::PRECONDITION_FAILED,
-                "edit_conflict",
-                "This item changed since you loaded it. Reload it and try again.",
-            ),
-            ContentError::Internal(e) => e.into(),
-        }
-    }
 }

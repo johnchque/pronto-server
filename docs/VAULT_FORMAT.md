@@ -8,7 +8,8 @@ no files (since M6.5).
 This document is the contract for every app that keeps files, so a vault
 written by one app reads correctly in another, and in a text editor. The
 format is designed to read naturally in Obsidian (properties work with Bases
-and Dataview). The reference implementation is the `pronto-vault` crate.
+and Dataview). The server's implementation (for import/export) is in
+`crates/pronto-server/src/vault/`; its tests are useful examples.
 
 ## Layout
 

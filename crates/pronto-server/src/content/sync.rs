@@ -23,11 +23,11 @@
 
 use uuid::Uuid;
 
-use pronto_vault::Kind;
+use crate::model::Kind;
 
 use super::hlc::Hlc;
-use super::index::Change;
 use super::patch::ItemPatch;
+use super::store::Change;
 use super::{Content, ContentError, Item, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,7 @@ impl Content {
         m: Mutation,
     ) -> anyhow::Result<Outcome> {
         let _guard = self.write_lock.lock().await;
-        if m.id <= self.index.last_mutation_id(device_id).await? {
+        if m.id <= self.store.last_mutation_id(device_id).await? {
             return Ok(Outcome::status(Status::Duplicate));
         }
         let at = self.clock.receive(&m.at);
@@ -108,15 +108,15 @@ impl Content {
             Err(ContentError::Internal(e)) => return Err(e),
             Err(error) => Outcome { error: Some(error), ..Outcome::status(Status::Rejected) },
         };
-        self.index.set_last_mutation_id(device_id, m.id).await?;
+        self.store.set_last_mutation_id(device_id, m.id).await?;
         Ok(outcome)
     }
 
     async fn apply(&self, device_name: &str, spaces: &[Uuid], m: &Mutation, at: &Hlc) -> Result<Outcome> {
-        if self.index.is_deleted(m.item_id).await? {
+        if self.store.is_deleted(m.item_id).await? {
             return Ok(Outcome::status(Status::Deleted));
         }
-        let current = self.index.get(m.item_id, true).await?;
+        let current = self.store.get(m.item_id, true).await?;
         if let Some(item) = &current
             && (item.kind != m.kind || !spaces.contains(&item.space_id))
         {
@@ -143,7 +143,7 @@ impl Content {
 
     /// Latest edit wins, per field. Text that loses is kept as a note.
     async fn merge(&self, device_name: &str, current: &Item, m: &Mutation, at: &Hlc) -> Result<Outcome> {
-        let clocks = self.index.clocks(current.id).await?;
+        let clocks = self.store.clocks(current.id).await?;
         let mut patch = m.patch.clone();
         // A field is kept only if this edit is newer than its last write. An
         // equal timestamp is the same edit arriving again: nothing to do.
@@ -208,31 +208,35 @@ impl Content {
     /// Changes after `after` in `spaces`, oldest first, with the current
     /// state (including body) of every item that still exists.
     pub async fn changes_since(&self, after: i64, spaces: &[Uuid], limit: u32) -> Result<Vec<(Change, Option<Item>)>> {
-        let changes = self.index.changes_since(after, spaces, limit).await?;
-        let mut out = Vec::with_capacity(changes.len());
-        for change in changes {
-            let item = if change.deleted { None } else { self.index.get(change.item_id, true).await? };
-            out.push((change, item));
-        }
-        Ok(out)
+        let changes = self.store.changes_since(after, spaces, limit).await?;
+        let live: Vec<Uuid> = changes.iter().filter(|c| !c.deleted).map(|c| c.item_id).collect();
+        let mut items: std::collections::HashMap<Uuid, Item> =
+            self.store.get_many(&live).await?.into_iter().map(|i| (i.id, i)).collect();
+        Ok(changes
+            .into_iter()
+            .map(|change| {
+                let item = if change.deleted { None } else { items.remove(&change.item_id) };
+                (change, item)
+            })
+            .collect())
     }
 
     pub fn epoch(&self) -> &str {
-        self.index.epoch()
+        self.store.epoch()
     }
 
     pub async fn max_seq(&self) -> Result<i64> {
-        Ok(self.index.max_seq().await?)
+        Ok(self.store.max_seq().await?)
     }
 
     /// Cursors before this change number may have missed a cleared delete
     /// marker.
     pub async fn purged_seq(&self) -> Result<i64> {
-        Ok(self.index.purged_seq().await?)
+        Ok(self.store.purged_seq().await?)
     }
 
     pub async fn last_mutation_id(&self, device_id: Uuid) -> Result<i64> {
-        Ok(self.index.last_mutation_id(device_id).await?)
+        Ok(self.store.last_mutation_id(device_id).await?)
     }
 
     /// The server's current clock, for devices to catch up with.

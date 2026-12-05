@@ -33,12 +33,6 @@ pub fn file_stem(title: &str) -> String {
     if stem.is_empty() { "Untitled".to_owned() } else { stem.to_owned() }
 }
 
-/// Whether `title` must be stored in the `title` property because the file
-/// name can't represent it exactly.
-pub fn needs_title_property(title: &str) -> bool {
-    file_stem(title) != title
-}
-
 /// Longest folder slug, in bytes.
 const MAX_SLUG_BYTES: usize = 60;
 
@@ -72,7 +66,7 @@ mod tests {
     fn keeps_normal_titles() {
         assert_eq!(file_stem("Call dentist"), "Call dentist");
         assert_eq!(file_stem("Café — ñandú 🦙"), "Café — ñandú 🦙");
-        assert!(!needs_title_property("Call dentist"));
+        assert_eq!(file_stem("Call dentist"), "Call dentist", "fine as a file name");
     }
 
     #[test]
@@ -82,7 +76,7 @@ mod tests {
         assert_eq!(file_stem("..hidden."), "hidden");
         assert_eq!(file_stem("  "), "Untitled");
         assert_eq!(file_stem("///"), "Untitled");
-        assert!(needs_title_property("Q4: plan"));
+        assert_ne!(file_stem("Q4: plan"), "Q4: plan", "needs a title property");
     }
 
     #[test]

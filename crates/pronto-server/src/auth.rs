@@ -120,6 +120,10 @@ impl FromRequestParts<Arc<AppState>> for AdminUser {
 /// Limits failed logins per username: after `MAX_FAILURES` within `WINDOW`,
 /// further attempts are refused until the window passes. In memory: a restart
 /// resets it, which is fine for a self-hosted server.
+///
+/// Memory is bounded: expired entries are dropped, and at most `MAX_TRACKED`
+/// usernames are remembered (the oldest go first), so logins with endless
+/// made-up usernames can't fill the server's memory.
 #[derive(Default)]
 pub struct LoginLimiter {
     failures: Mutex<HashMap<String, (u32, Instant)>>,
@@ -128,6 +132,7 @@ pub struct LoginLimiter {
 impl LoginLimiter {
     pub const MAX_FAILURES: u32 = 5;
     pub const WINDOW: Duration = Duration::from_secs(15 * 60);
+    pub const MAX_TRACKED: usize = 10_000;
 
     /// `Err(seconds to wait)` if this username is currently locked.
     pub fn check(&self, username: &str) -> Result<(), u64> {
@@ -146,6 +151,14 @@ impl LoginLimiter {
 
     pub fn record_failure(&self, username: &str) {
         let mut map = self.failures.lock().expect("limiter lock poisoned");
+        if !map.contains_key(username) && map.len() >= Self::MAX_TRACKED {
+            map.retain(|_, (_, since)| since.elapsed() < Self::WINDOW);
+            if map.len() >= Self::MAX_TRACKED
+                && let Some(oldest) = map.iter().min_by_key(|(_, (_, since))| *since).map(|(name, _)| name.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
         let entry = map.entry(username.to_owned()).or_insert((0, Instant::now()));
         entry.0 += 1;
     }
@@ -216,6 +229,20 @@ mod tests {
         for bad in ["jo", "-john", "john doe", "jöhn", "a/b", &"x".repeat(33)] {
             assert!(normalize_username(bad).is_err(), "{bad} should be rejected");
         }
+    }
+
+    #[test]
+    fn limiter_memory_is_bounded() {
+        let limiter = LoginLimiter::default();
+        for i in 0..LoginLimiter::MAX_TRACKED + 500 {
+            limiter.record_failure(&format!("made-up-{i}"));
+        }
+        assert_eq!(limiter.failures.lock().unwrap().len(), LoginLimiter::MAX_TRACKED);
+        // Real users are still limited.
+        for _ in 0..LoginLimiter::MAX_FAILURES {
+            limiter.record_failure("john");
+        }
+        assert!(limiter.check("john").is_err());
     }
 
     #[test]

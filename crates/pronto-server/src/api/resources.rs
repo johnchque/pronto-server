@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use pronto_vault::{Kind, Priority, Status, When};
+use crate::model::{Kind, Priority, Status, When};
 
 use crate::content::Item;
 use crate::content::patch::{ItemPatch, Nullable, nullable};
@@ -125,7 +125,7 @@ resource!(
         project_id: Option<Uuid> = |i| i.project_id,
         section: Option<String> = |i| i.section.clone(),
         /// A date for all-day events, else a time.
-        start: When = |i| i.start.expect("the index guarantees events have a start"),
+        start: When = |i| i.start.expect("the database guarantees events have a start"),
         /// Inclusive; missing means the same day as `start`.
         end: Option<When> = |i| i.end,
         /// IANA zone, e.g. `Europe/Berlin`. Missing: floating local time.

@@ -6,7 +6,7 @@ be run by anyone with Docker and Postgres, on a small EU VPS or a Raspberry Pi.
 
 How to build on this design day to day: [CONVENTIONS.md](CONVENTIONS.md).
 How to run it: [DEPLOY.md](DEPLOY.md).
-Why it stores data in a database since M6.5: [M6.5_DATABASE.md](M6.5_DATABASE.md).
+Why it stores data in a database since M6.5: [decisions/0001](decisions/0001-database-storage.md).
 
 ## Principles
 
@@ -99,7 +99,7 @@ Code: `content/sync.rs` (rules), `api/sync.rs` (HTTP).
 - **Ids** are UUIDv7 made by the device, so offline creates need no mapping.
 - **Ordering**: every write that logs a change takes an advisory lock before
   drawing its change number, so numbers become visible in order and pulls
-  never skip a change, even with several server instances.
+  never skip a change.
 
 **Conflicts** are resolved per field, latest edit wins, using hybrid logical
 clocks (`content/hlc.rs`):
@@ -174,8 +174,28 @@ From 1.0 on, every schema change ships as a new, numbered migration.
 
 | Crate           | Role                                                            |
 |-----------------|-----------------------------------------------------------------|
-| `pronto-vault`  | The vault format: parse/write Markdown + frontmatter, scan a vault, file names, atomic writes. Used by import/export, and the reference for the apps' file code. No server dependencies. |
-| `pronto-server` | Axum HTTP server: auth, API, sync, Postgres store. |
+One crate, `pronto-server` (binary `pronto`):
+
+| Module | Role |
+|---|---|
+| `api/` | HTTP: routes, auth extraction, parameters, access checks, the OpenAPI spec |
+| `content/` | the rules: validation, merging, sync, settings, import/export; `store.rs` holds the SQL |
+| `model/` | the data model shared by all of the above: `Kind`, `Status`, `Priority`, `When`, durations |
+| `vault/` | the Markdown format (docs/VAULT_FORMAT.md), used only by import/export |
+| `accounts.rs`, `auth.rs` | users, devices, spaces; passwords, tokens, login limits |
+
+The apps implement the vault format in their own language (Kotlin, Swift),
+following VAULT_FORMAT.md; `vault/` is the server's implementation of it.
+
+## Running one instance (today)
+
+Run **one** Pronto instance per database. Change numbers are correct with
+several (the change-log lock), but some checks are not yet: `If-Match`, the
+parent/project cycle checks and the per-field merge read first and write
+afterwards, protected by an in-process lock. Live events are in-process too.
+To run several instances later: make each write one transaction that takes
+the database lock before reading (and drop the in-process lock), and send
+events through Postgres `LISTEN`/`NOTIFY`.
 
 ## Roadmap
 
@@ -199,7 +219,7 @@ Each milestone ends with something usable and tested.
 |---|-----------|-----------|
 | M5 | ✅ Sync: persistent index reconciled on start, change log, per-field clocks (HLC), pull/push, conflict copies for text, SSE events | Offline edits on two devices merge correctly |
 | M6 | ✅ First client (Android or macOS) on top of M1–M5 | Daily use on one device + web/curl |
-| M6.5 | ✅ Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Plan: [M6.5_DATABASE.md](M6.5_DATABASE.md) | Two devices sync with no files on the server |
+| M6.5 | ✅ Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Decision: [0001](decisions/0001-database-storage.md) | Two devices sync with no files on the server |
 | M7 | Sharing: shared spaces, invites, move project between spaces | Your partner edits a shared project |
 
 ### Phase 3: file over app, on every device

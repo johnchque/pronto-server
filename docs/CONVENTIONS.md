@@ -31,18 +31,20 @@ in the same commit.
 ## Code layout
 
 ```text
-crates/pronto-vault    the file format: parse/write Markdown, scan, names, atomic writes.
-                       Used for import/export. No HTTP, no database, no users.
 crates/pronto-server
-  src/api/             HTTP only: auth, parameters, access checks, mapping errors.
-  src/content/         the rules: validation, merging, the item store in Postgres.
-                       Knows nothing about HTTP.
+  src/api/             HTTP only: auth, parameters, access checks, the spec.
+  src/content/         the rules: validation, merging, sync, settings, import/export.
+                       Knows nothing about HTTP. SQL for items lives in store.rs.
+  src/model/           the data model (Kind, Status, Priority, When, durations).
+  src/vault/           the Markdown format; only import/export uses it. No HTTP,
+                       no database.
   src/accounts.rs      account queries (users, devices, spaces)
   migrations/          the database schema
   tests/               integration tests through HTTP
 ```
 
-Dependencies point down only: `api` → `content` → `pronto-vault`.
+Dependencies point down only: `api` → `content` → `vault` → `model`
+(`model` is used by everything; it depends on nothing in the crate).
 
 ## API
 
@@ -114,13 +116,13 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
   - Values are always bound (`$1`, `push_bind`). SQL built at runtime may
     only combine constants from the same file, and is marked with
     `AssertSqlSafe`.
-  - Transactions that log a change start with `Index::begin_write`, which
+  - Transactions that log a change start with `Store::begin_write`, which
     takes the change-log advisory lock before a sequence number is drawn.
     Otherwise numbers can commit out of order and pulls would skip changes.
 - **Every write is a sync change.** Public `Content` methods take the lock
   and call the `*_inner` methods, which stamp field clocks (with the server
   clock, or the device's time for pushed mutations) and notify listeners.
-  `Index::save` and `Index::delete` log the change (and stamp clocks) in the
+  `Store::save` and `Store::delete` log the change (and stamp clocks) in the
   same transaction. Never write items any other way.
 - **Changing the schema** before 1.0 means editing `0001_init.sql`; existing
   development databases are dropped and recreated.
@@ -158,19 +160,19 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
 **Adding a property** (e.g. `estimate` on tasks):
 1. `migrations/0001_init.sql`: the column, and a `CHECK` for other kinds.
 2. `content/mod.rs`: the `Item` field (and `Item::new`).
-3. `content/index.rs`: `COLUMNS`, `Row`, `into_item`, `upsert_row`.
+3. `content/store.rs`: `COLUMNS`, `Row`, `into_item`, `upsert_row`.
 4. `content/patch.rs`: the `ItemPatch` field, `apply` with `check_kind`,
    and sync: add it to `FIELDS`, `ItemPatch::fields` and `drop_field`.
 5. `api/resources.rs`: the field in the `resource!` response and in the
    `write_bodies!` create and update bodies.
 6. The file format, for the apps and import/export:
    - `docs/VAULT_FORMAT.md`: the properties table
-   - `pronto-vault/src/document.rs`: the `Document` field,
+   - `vault/document.rs`: the `Document` field,
      `KNOWN_PROPERTIES`, `parse`, `to_markdown`, and a round-trip test
 7. Tests, `UPDATE_OPENAPI=1 cargo test --test openapi`, `CLIENT_GUIDE.md`
    (with a *Changes* entry), and the README if it changes how the API is used.
 
-**Adding a filter:** a `Filter` field and `push_filter` in `index.rs` (plus an
+**Adding a filter:** a `Filter` field and `push_filter` in `store.rs` (plus an
 exact Rust check if it depends on time zones), the query-parameter struct and
 handler in `api/collections.rs`, a test in `tests/lists.rs`.
 

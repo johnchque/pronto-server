@@ -7,7 +7,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use pronto_vault::{KNOWN_PROPERTIES, Kind, Priority, Status, When};
+use crate::model::{Kind, Priority, Status, When};
+use crate::vault::KNOWN_PROPERTIES;
 
 use super::{ContentError, Item};
 
@@ -186,7 +187,7 @@ pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
     }
     if let Some(v) = &p.duration_minutes {
         check_kind(kind, "duration_minutes", &[Task])?;
-        if v.is_some_and(|m| !(1..=pronto_vault::duration::MAX_MINUTES).contains(&m)) {
+        if v.is_some_and(|m| !(1..=crate::model::duration::MAX_MINUTES).contains(&m)) {
             return Err(ContentError::invalid(
                 "invalid_duration",
                 "`duration_minutes` must be between 1 and 10080 (one week).",

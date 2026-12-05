@@ -8,6 +8,7 @@ mod account;
 mod admin;
 mod auth;
 mod collections;
+mod etag;
 mod resources;
 mod server;
 mod sync;
@@ -18,7 +19,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::rejection::{PathRejection, QueryRejection};
-use axum::extract::{FromRequest, FromRequestParts};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts};
 use axum::http::{HeaderName, HeaderValue, Request, StatusCode, header};
 use axum::routing::get;
 use tower::ServiceBuilder;
@@ -98,7 +99,12 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(collections::list_notes, collections::notes::create))
         .routes(routes!(collections::notes::get, collections::notes::update, collections::notes::delete))
         .routes(routes!(collections::search))
-        .routes(routes!(sync::pull, sync::push))
+        .routes({
+            // A device back from a long time offline pushes up to 500 edits,
+            // with whole note bodies: allow more than axum's default 2 MB.
+            let (schemas, paths, router) = routes!(sync::pull, sync::push);
+            (schemas, paths, router.layer(DefaultBodyLimit::max(MAX_PUSH_BYTES)))
+        })
         .routes(routes!(sync::events));
     let (router, mut spec) = OpenApiRouter::with_openapi(ApiDoc::openapi()).nest("/api/v1", v1).split_for_parts();
     spec.servers = Some(vec![Server::new("/")]);
@@ -109,6 +115,10 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
 pub fn openapi() -> Spec {
     api().1
 }
+
+/// The largest sync push body. Larger pushes get 413; apps then send fewer
+/// mutations per request.
+pub const MAX_PUSH_BYTES: usize = 16 * 1024 * 1024;
 
 /// How long a request may take before the server gives up on it.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);

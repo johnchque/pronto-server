@@ -13,7 +13,7 @@ use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
-use pronto_vault::{Kind, Priority, Status, When};
+use crate::model::{Kind, Priority, Status, When};
 
 use super::Item;
 use super::hlc::Hlc;
@@ -24,7 +24,7 @@ use super::hlc::Hlc;
 /// that commits late. (Any constant unique in the app.)
 const CHANGE_LOG_LOCK: i64 = 0x7072_6f6e_746f_0002;
 
-pub struct Index {
+pub struct Store {
     pool: PgPool,
     epoch: String,
 }
@@ -78,7 +78,7 @@ pub enum Link {
     Project,
 }
 
-impl Index {
+impl Store {
     /// Use the store in `pool` (already migrated).
     pub async fn open(pool: PgPool) -> anyhow::Result<Self> {
         let epoch: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'epoch'").fetch_one(&pool).await?;
@@ -117,6 +117,18 @@ impl Index {
             .fetch_optional(&self.pool)
             .await?;
         row.map(Row::into_item).transpose()
+    }
+
+    /// The items with these ids that exist, with bodies, in one query.
+    pub async fn get_many(&self, ids: &[Uuid]) -> sqlx::Result<Vec<Item>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!("{} WHERE i.id = ANY($1)", select(true))))
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(Row::into_item).collect()
     }
 
     /// Matching items, in no particular order (callers sort for display).
@@ -636,7 +648,7 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
 #[cfg(test)]
 mod tests {
     use super::{fts_query, priority_from_rank, priority_rank};
-    use pronto_vault::Priority;
+    use crate::model::Priority;
 
     #[test]
     fn builds_safe_prefix_queries() {

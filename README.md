@@ -222,7 +222,5 @@ Each API test gets its own fresh database (`#[sqlx::test]`) on the server in
 database. CI (`.github/workflows/ci.yml`) runs format, clippy and tests
 against Postgres 18 and 19, then builds the Docker image and smoke-tests it.
 
-| Crate                  | What it does                                         |
-|------------------------|------------------------------------------------------|
-| `crates/pronto-vault`  | The file format: parse/write Markdown + frontmatter, scan a vault |
-| `crates/pronto-server` | The HTTP server (`pronto` binary)                     |
+All code is in `crates/pronto-server` (the `pronto` binary); its modules
+are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#crates).

@@ -1,6 +1,6 @@
 //! Content: projects, tasks, events and notes.
 //!
-//! The database is the source of truth (see [`index::Index`]). Devices keep
+//! The database is the source of truth (see [`store::Store`]). Devices keep
 //! their own copies (e.g. as Markdown files) and sync them through the API;
 //! the server has no files.
 //!
@@ -11,9 +11,9 @@
 
 pub mod dates;
 pub mod hlc;
-pub mod index;
 pub mod patch;
 pub mod settings;
+pub mod store;
 pub mod sync;
 pub mod transfer;
 
@@ -22,11 +22,11 @@ use serde_json::{Map, Value};
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
-use pronto_vault::{Kind, Priority, Status, When};
+use crate::model::{Kind, Priority, Status, When};
 
 use hlc::{Clock, Hlc};
-use index::{Filter, Hit, Index, Link};
 use patch::{FIELDS, ItemPatch, clean_title};
+use store::{Filter, Hit, Link, Store};
 
 /// One project, task, event or note. Fields that don't apply to the item's
 /// kind are always empty (the database enforces this); the API turns an
@@ -113,6 +113,15 @@ pub enum Imported {
     OtherSpace,
 }
 
+/// What changed, as told to listeners (the `/sync/events` streams).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Changed {
+    /// Items in this space.
+    Space(Uuid),
+    /// This user's settings.
+    Settings(Uuid),
+}
+
 #[derive(Debug)]
 pub enum ContentError {
     NotFound,
@@ -141,46 +150,43 @@ impl<E: Into<anyhow::Error>> From<E> for ContentError {
 type Result<T, E = ContentError> = std::result::Result<T, E>;
 
 pub struct Content {
-    index: Index,
+    store: Store,
     write_lock: Mutex<()>,
     clock: Clock,
-    /// Sends the space of every item change, and the user whose settings
-    /// changed.
-    changed: broadcast::Sender<Uuid>,
+    changed: broadcast::Sender<Changed>,
 }
 
 impl Content {
     /// Use the store in `pool` (already migrated).
     pub async fn open(pool: sqlx::PgPool) -> anyhow::Result<Self> {
-        let index = Index::open(pool).await?;
+        let store = Store::open(pool).await?;
         let (changed, _) = broadcast::channel(256);
-        Ok(Self { index, write_lock: Mutex::new(()), clock: Clock::new("server"), changed })
+        Ok(Self { store, write_lock: Mutex::new(()), clock: Clock::new("server"), changed })
     }
 
-    /// Listen for changes: receives the space of each item change, and the
-    /// user of each settings change.
-    pub fn subscribe(&self) -> broadcast::Receiver<Uuid> {
+    /// Listen for changes.
+    pub fn subscribe(&self) -> broadcast::Receiver<Changed> {
         self.changed.subscribe()
     }
 
-    fn notify(&self, space_or_user: Uuid) {
+    fn notify(&self, what: Changed) {
         // No listeners is fine.
-        let _ = self.changed.send(space_or_user);
+        let _ = self.changed.send(what);
     }
 
     /// An item, with its body if `with_body`.
     pub async fn get(&self, id: Uuid, with_body: bool) -> Result<Option<Item>> {
-        Ok(self.index.get(id, with_body).await?)
+        Ok(self.store.get(id, with_body).await?)
     }
 
     pub async fn list(&self, filter: &Filter) -> Result<Vec<Item>> {
-        Ok(self.index.list(filter).await?)
+        Ok(self.store.list(filter).await?)
     }
 
-    /// Full-text search; see [`index::fts_query`] for how input is read.
+    /// Full-text search; see [`store::fts_query`] for how input is read.
     pub async fn search(&self, input: &str, filter: &Filter, limit: u32) -> Result<Vec<Hit>> {
-        match index::fts_query(input) {
-            Some(query) => Ok(self.index.search(&query, filter, limit).await?),
+        match store::fts_query(input) {
+            Some(query) => Ok(self.store.search(&query, filter, limit).await?),
             None => Ok(Vec::new()),
         }
     }
@@ -216,8 +222,8 @@ impl Content {
         if kind == Kind::Event && item.start.is_none() {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
         }
-        let item = self.index.save(&item, FIELDS, at).await?;
-        self.notify(space_id);
+        let item = self.store.save(&item, FIELDS, at).await?;
+        self.notify(Changed::Space(space_id));
         Ok(item)
     }
 
@@ -232,7 +238,7 @@ impl Content {
     /// Update (caller holds the write lock), stamping the written fields
     /// with `at`.
     async fn update_inner(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>, at: &Hlc) -> Result<Item> {
-        let mut item = self.index.get(id, true).await?.ok_or(ContentError::NotFound)?;
+        let mut item = self.store.get(id, true).await?.ok_or(ContentError::NotFound)?;
         if if_match.is_some_and(|expected| expected != item.etag) {
             return Err(ContentError::Conflict);
         }
@@ -243,7 +249,7 @@ impl Content {
             if let Some(project_id) = target {
                 self.project_in(project_id, item.space_id).await?;
                 if item.kind == Kind::Project
-                    && self.index.ancestors(project_id, Link::Project).await?.contains(&item.id)
+                    && self.store.ancestors(project_id, Link::Project).await?.contains(&item.id)
                 {
                     return Err(ContentError::invalid("project_cycle", "A project can't be moved into itself."));
                 }
@@ -258,8 +264,8 @@ impl Content {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
         }
         item.updated_at = Utc::now();
-        let item = self.index.save(&item, &patch.fields(), at).await?;
-        self.notify(item.space_id);
+        let item = self.store.save(&item, &patch.fields(), at).await?;
+        self.notify(Changed::Space(item.space_id));
         Ok(item)
     }
 
@@ -274,13 +280,13 @@ impl Content {
 
     /// Delete (caller holds the write lock).
     async fn delete_inner(&self, id: Uuid, if_match: Option<&str>) -> Result<()> {
-        let item = self.index.get(id, false).await?.ok_or(ContentError::NotFound)?;
+        let item = self.store.get(id, false).await?.ok_or(ContentError::NotFound)?;
         if if_match.is_some_and(|expected| expected != item.etag) {
             return Err(ContentError::Conflict);
         }
-        let doomed = self.index.descendants(id).await?;
-        self.index.delete(&doomed).await?;
-        self.notify(item.space_id);
+        let doomed = self.store.descendants(id).await?;
+        self.store.delete(&doomed).await?;
+        self.notify(Changed::Space(item.space_id));
         Ok(())
     }
 
@@ -289,33 +295,33 @@ impl Content {
     /// to another space. Stamps every field with the server clock.
     pub async fn import_item(&self, item: &Item) -> Result<Imported> {
         let _guard = self.write_lock.lock().await;
-        if self.index.is_deleted(item.id).await? {
+        if self.store.is_deleted(item.id).await? {
             return Ok(Imported::Deleted);
         }
-        let existing = self.index.get(item.id, false).await?;
+        let existing = self.store.get(item.id, false).await?;
         if existing.as_ref().is_some_and(|e| e.space_id != item.space_id) {
             return Ok(Imported::OtherSpace);
         }
-        self.index.save(item, FIELDS, &self.clock.now()).await?;
-        self.notify(item.space_id);
+        self.store.save(item, FIELDS, &self.clock.now()).await?;
+        self.notify(Changed::Space(item.space_id));
         Ok(if existing.is_some() { Imported::Updated } else { Imported::Created })
     }
 
     /// Every item in `space_id`, with bodies.
     pub async fn all_in(&self, space_id: Uuid) -> Result<Vec<Item>> {
-        Ok(self.index.list(&Filter { spaces: vec![space_id], with_body: true, ..Filter::default() }).await?)
+        Ok(self.store.list(&Filter { spaces: vec![space_id], with_body: true, ..Filter::default() }).await?)
     }
 
     /// Clear delete markers older than `days`; devices whose cursor is older
     /// do a full sync.
     pub async fn purge_markers(&self, days: u32) -> Result<u64> {
-        Ok(self.index.purge_markers(days).await?)
+        Ok(self.store.purge_markers(days).await?)
     }
 
     // ---------- helpers ----------
 
     async fn project_in(&self, id: Uuid, space_id: Uuid) -> Result<Item> {
-        match self.index.get(id, false).await? {
+        match self.store.get(id, false).await? {
             Some(p) if p.kind == Kind::Project && p.space_id == space_id => Ok(p),
             _ => Err(ContentError::invalid("invalid_project", "No such project in this space.")),
         }
@@ -323,13 +329,13 @@ impl Content {
 
     async fn check_parent(&self, parent: Uuid, space_id: Uuid, this: Option<Uuid>) -> Result<Item> {
         let item = self
-            .index
+            .store
             .get(parent, false)
             .await?
             .filter(|p| p.kind == Kind::Task && p.space_id == space_id)
             .ok_or_else(|| ContentError::invalid("invalid_parent", "The parent must be a task in the same space."))?;
         if let Some(this) = this
-            && self.index.ancestors(parent, Link::Parent).await?.contains(&this)
+            && self.store.ancestors(parent, Link::Parent).await?.contains(&this)
         {
             return Err(ContentError::invalid("parent_cycle", "A task can't be its own ancestor."));
         }

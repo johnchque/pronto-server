@@ -21,7 +21,7 @@ use tokio::sync::broadcast::error::RecvError;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use pronto_vault::Kind;
+use crate::model::Kind;
 
 use super::resources::*;
 use super::{ErrorBody, Json, Query};
@@ -29,6 +29,7 @@ use crate::AppState;
 use crate::accounts::{self, SpaceAccess};
 use crate::api::account::{SettingsPatch, SettingsView};
 use crate::auth::AuthUser;
+use crate::content::Changed;
 use crate::content::hlc::Hlc;
 use crate::content::patch::ItemPatch;
 use crate::content::sync::{Mutation, Op, Status};
@@ -459,11 +460,12 @@ pub async fn events(
     let stream = stream::unfold((rx, space_ids), move |(mut rx, space_ids)| async move {
         loop {
             match rx.recv().await {
-                Ok(id) if id == user_id => {
+                Ok(Changed::Settings(user)) if user == user_id => {
                     let event = Event::default().event("changes").data("{\"settings\":true}");
                     return Some((Ok(event), (rx, space_ids)));
                 }
-                Ok(space) => {
+                Ok(Changed::Settings(_)) => {}
+                Ok(Changed::Space(space)) => {
                     if space_ids.contains(&space) {
                         let event = Event::default().event("changes").data(format!("{{\"space_id\":\"{space}\"}}"));
                         return Some((Ok(event), (rx, space_ids)));

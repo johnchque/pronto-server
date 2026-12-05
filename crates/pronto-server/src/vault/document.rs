@@ -1,4 +1,4 @@
-//! One vault file: typed frontmatter properties + Markdown body.
+//! One Markdown file: typed frontmatter properties + Markdown body.
 //!
 //! Parsing is lenient: a known property with an invalid value is kept as-is
 //! (in [`Document::extra`]) and reported as a [`Warning`], never dropped. This
@@ -6,95 +6,11 @@
 //! destroy data it doesn't understand.
 
 use std::fmt;
-use std::str::FromStr;
 
 use serde_yaml::{Mapping, Value};
 use uuid::Uuid;
 
-use crate::When;
-
-/// What a file represents.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Kind {
-    Project,
-    Task,
-    Event,
-    /// Any other Markdown, including files without frontmatter.
-    #[default]
-    Note,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Status {
-    #[default]
-    Todo,
-    Done,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Priority {
-    Low,
-    Medium,
-    High,
-    Urgent,
-}
-
-macro_rules! keyword_enum {
-    ($ty:ty { $($variant:ident => $text:literal),+ $(,)? }) => {
-        impl $ty {
-            pub fn as_str(self) -> &'static str {
-                match self { $(Self::$variant => $text),+ }
-            }
-        }
-        impl FromStr for $ty {
-            type Err = ();
-            fn from_str(s: &str) -> Result<Self, ()> {
-                match s.trim().to_ascii_lowercase().as_str() {
-                    $($text => Ok(Self::$variant),)+
-                    _ => Err(()),
-                }
-            }
-        }
-        impl fmt::Display for $ty {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(self.as_str())
-            }
-        }
-        impl serde::Serialize for $ty {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.serialize_str(self.as_str())
-            }
-        }
-        #[cfg(feature = "openapi")]
-        impl utoipa::PartialSchema for $ty {
-            fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-                utoipa::openapi::schema::ObjectBuilder::new()
-                    .schema_type(utoipa::openapi::schema::Type::String)
-                    .enum_values(Some([$($text),+]))
-                    .into()
-            }
-        }
-        #[cfg(feature = "openapi")]
-        impl utoipa::ToSchema for $ty {
-            fn name() -> std::borrow::Cow<'static, str> {
-                std::borrow::Cow::Borrowed(stringify!($ty))
-            }
-        }
-        impl<'de> serde::Deserialize<'de> for $ty {
-            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                let s = String::deserialize(d)?;
-                s.parse().map_err(|()| {
-                    serde::de::Error::unknown_variant(&s, &[$($text),+])
-                })
-            }
-        }
-    };
-}
-
-keyword_enum!(Kind { Project => "project", Task => "task", Event => "event", Note => "note" });
-keyword_enum!(Status { Todo => "todo", Done => "done", Cancelled => "cancelled" });
-keyword_enum!(Priority { Low => "low", Medium => "medium", High => "high", Urgent => "urgent" });
+use crate::model::{Kind, Priority, Status, When, duration};
 
 /// The file Pronto writes to define a project. Any file with `type: project`
 /// works; this is just the name Pronto picks.
@@ -123,41 +39,6 @@ pub const KNOWN_PROPERTIES: &[&str] = &[
     "tags",
     "created",
 ];
-
-/// Set the `id` property in a file's text, touching nothing else: replaces an
-/// existing top-level `id:` line, or inserts one (adding frontmatter if the
-/// file has none). Used to give ids to files created outside Pronto without
-/// reformatting them.
-pub fn set_id(text: &str, id: Uuid) -> String {
-    let (bom, rest) = match text.strip_prefix('\u{feff}') {
-        Some(rest) => ("\u{feff}", rest),
-        None => ("", text),
-    };
-    let line = format!("id: {id}");
-    let (Some(yaml), _) = split_frontmatter(rest) else {
-        return format!("{bom}---\n{line}\n---\n{rest}");
-    };
-    // `yaml` is a slice of `rest`; find where it starts and ends.
-    let start = yaml.as_ptr() as usize - rest.as_ptr() as usize;
-    let end = start + yaml.len();
-    let newline = if rest.starts_with("---\r\n") { "\r\n" } else { "\n" };
-
-    let mut replaced = false;
-    let new_yaml: String = yaml
-        .split_inclusive('\n')
-        .map(|l| {
-            let key = l.split(':').next().unwrap_or("");
-            if !replaced && key == "id" {
-                replaced = true;
-                format!("{line}{newline}")
-            } else {
-                l.to_owned()
-            }
-        })
-        .collect();
-    let new_yaml = if replaced { new_yaml } else { format!("{line}{newline}{new_yaml}") };
-    format!("{bom}{}{new_yaml}{}", &rest[..start], &rest[end..])
-}
 
 /// A parsed vault file. Field names match the frontmatter properties.
 ///
@@ -222,11 +103,6 @@ pub enum ParseError {
 }
 
 impl Document {
-    /// A new item of `kind` with a fresh UUIDv7 and `created` set to now.
-    pub fn new(kind: Kind) -> Self {
-        Self { id: Some(Uuid::now_v7()), kind, created: Some(When::now()), ..Self::default() }
-    }
-
     /// Task status, defaulting to `todo` when the property is absent.
     pub fn status(&self) -> Status {
         self.status.unwrap_or_default()
@@ -257,7 +133,7 @@ impl Document {
             priority: p.parsed("priority", |s| s.parse::<Priority>().ok()),
             due: p.when("due"),
             scheduled: p.when("scheduled"),
-            duration: p.parsed("duration", crate::duration::parse),
+            duration: p.parsed("duration", duration::parse),
             start: p.when("start"),
             end: p.when("end"),
             timezone: p.string("timezone"),
@@ -296,7 +172,7 @@ impl Document {
         put("priority", self.priority.map(|v| s(&v)));
         put("due", self.due.map(|v| s(&v)));
         put("scheduled", self.scheduled.map(|v| s(&v)));
-        put("duration", self.duration.map(|v| Value::from(crate::duration::format(v))));
+        put("duration", self.duration.map(|v| Value::from(duration::format(v))));
         put("start", self.start.map(|v| s(&v)));
         put("end", self.end.map(|v| s(&v)));
         put("timezone", self.timezone.as_ref().map(|v| s(v)));
@@ -541,30 +417,9 @@ Bring the insurance card.
     }
 
     #[test]
-    fn set_id_touches_only_the_id_line() {
-        let id: Uuid = "0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d".parse().unwrap();
-        let line = format!("id: {id}");
-
-        let plain = "# Notes\n\nText.\n";
-        assert_eq!(set_id(plain, id), format!("---\n{line}\n---\n{plain}"));
-
-        let with_fm = "---\ntags: [a]   # my comment\nmood: great\n---\nBody\n";
-        assert_eq!(set_id(with_fm, id), format!("---\n{line}\ntags: [a]   # my comment\nmood: great\n---\nBody\n"));
-
-        let with_id = "---\ntype: task\nid: old-copy\n---\nBody\n";
-        assert_eq!(set_id(with_id, id), format!("---\ntype: task\n{line}\n---\nBody\n"));
-
-        let crlf = "---\r\ntype: task\r\n---\r\nBody";
-        assert_eq!(set_id(crlf, id), format!("---\r\n{line}\r\ntype: task\r\n---\r\nBody"));
-
-        for text in [plain, with_fm, with_id, crlf] {
-            assert_eq!(Document::parse(&set_id(text, id)).unwrap().document.id, Some(id));
-        }
-    }
-
-    #[test]
     fn new_documents_roundtrip() {
-        let mut d = Document::new(Kind::Event);
+        let mut d =
+            Document { id: Some(Uuid::now_v7()), kind: Kind::Event, created: Some(When::now()), ..Document::default() };
         d.start = Some("2026-12-24T18:00".parse().unwrap());
         d.timezone = Some("Europe/Berlin".into());
         d.body = "Dinner at home.\n".into();

@@ -1,24 +1,11 @@
-//! Safe file operations on the vault.
+//! File helpers for export: atomic writes and free names.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sha2::{Digest, Sha256};
-
-use crate::title::numbered;
-
-/// A short fingerprint of a file's name and content, used as the item's
-/// HTTP `ETag`. It changes when the file is edited (by anyone) or renamed,
-/// not when a parent folder moves.
-pub fn etag(file_name: &str, content: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(file_name.as_bytes());
-    hasher.update([0]);
-    hasher.update(content);
-    hasher.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
-}
+use super::title::numbered;
 
 /// Write `contents` to `path` so that readers (and crashes) only ever see the
 /// old file or the complete new one: write a hidden temp file in the same
@@ -101,33 +88,9 @@ fn entry_names(dir: &Path, current: Option<&Path>) -> io::Result<Vec<String>> {
     }
 }
 
-/// Move a file or folder into `trash_dir` (created if needed), renaming it if
-/// the name is taken there. Returns the new path.
-pub fn move_to_trash(path: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
-    fs::create_dir_all(trash_dir)?;
-    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let name = name.to_string_lossy();
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if path.is_file() && !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
-        _ => (name.into_owned(), String::new()),
-    };
-    let dest = free_name(trash_dir, &stem, &ext, None)?;
-    fs::rename(path, &dest)?;
-    Ok(dest)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn etags_follow_name_and_content() {
-        let a = etag("Plan.md", b"hello");
-        assert_eq!(a.len(), 16);
-        assert_eq!(a, etag("Plan.md", b"hello"));
-        assert_ne!(a, etag("Plan.md", b"hello!"));
-        assert_ne!(a, etag("Plan 2.md", b"hello"));
-    }
 
     #[test]
     fn free_dirs_use_slug_numbering() {
@@ -136,21 +99,6 @@ mod tests {
         fs::create_dir(dir.path().join("Work")).unwrap();
         fs::create_dir(dir.path().join("work-2")).unwrap();
         assert_eq!(free_dir(dir.path(), "work").unwrap(), dir.path().join("work-3"));
-    }
-
-    #[test]
-    fn trash_keeps_both_on_name_clash() {
-        let dir = tempfile::tempdir().unwrap();
-        let trash = dir.path().join(".trash");
-        for _ in 0..2 {
-            fs::write(dir.path().join("Plan.md"), "x").unwrap();
-            move_to_trash(&dir.path().join("Plan.md"), &trash).unwrap();
-        }
-        fs::create_dir(dir.path().join("Work")).unwrap();
-        move_to_trash(&dir.path().join("Work"), &trash).unwrap();
-        let mut names: Vec<_> = fs::read_dir(&trash).unwrap().map(|e| e.unwrap().file_name()).collect();
-        names.sort();
-        assert_eq!(names, vec!["Plan (2).md", "Plan.md", "Work"]);
     }
 
     #[test]

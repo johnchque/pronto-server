@@ -15,9 +15,10 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use pronto_vault::fs::{free_dir, free_path, write_atomic};
-use pronto_vault::title::{file_stem, slug};
-use pronto_vault::{Document, Kind, PROJECT_FILE, ScanReport, ScannedFile, scan};
+use crate::model::Kind;
+use crate::vault::fs::{free_dir, free_path, write_atomic};
+use crate::vault::title::{file_stem, slug};
+use crate::vault::{Document, PROJECT_FILE, ScanReport, ScannedFile, scan};
 
 use super::patch::clean_title;
 use super::{Content, Imported, Item};
@@ -168,7 +169,7 @@ fn to_item(
     item.duration = if task {
         doc.duration
     } else {
-        keep(false, "duration", doc.duration.map(pronto_vault::duration::format), m);
+        keep(false, "duration", doc.duration.map(crate::model::duration::format), m);
         None
     };
     item.completed = keep(task, "completed", doc.completed, m);

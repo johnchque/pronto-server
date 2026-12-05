@@ -1,6 +1,11 @@
-# M6.5: the server stores data in a database
+# 0001: The server stores data in a database (M6.5)
 
-**Status:** done (5 Dec 2026), all five phases. How to run it: [DEPLOY.md](DEPLOY.md).
+**Status:** accepted and done (5 Dec 2026). This is a decision record: it
+explains why and how the change was made, and is kept as it was. Where later
+work changed details (e.g. `pronto-vault` was merged into the server, the
+store was renamed from `Index` to `Store`), the living docs are current.
+
+All five phases done. How to run it: [DEPLOY.md](../DEPLOY.md).
 Reviewed against current documentation and practice in December 2026 (see
 [Research notes](#research-notes)).
 
@@ -25,7 +30,7 @@ every device in sync.**
 ## What we agreed
 
 - **Devices keep the files.** Each app keeps its own local copy, as Markdown
-  files in the [vault format](VAULT_FORMAT.md) (Mac, Android) or local
+  files in the [vault format](../VAULT_FORMAT.md) (Mac, Android) or local
   storage (web). Apps work fully offline, also with no server configured.
 - **The server keeps rows, not files.** Projects, tasks, events and notes are
   rows in Postgres. The server still understands them and still runs every
@@ -86,7 +91,7 @@ These come from the research notes below.
 - Everything else (resources, filters, ETags, the sync protocol, conflict
   rules) stays as it is.
 
-Each of these gets an entry under *Changes* in [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
+Each of these gets an entry under *Changes* in [CLIENT_GUIDE.md](../CLIENT_GUIDE.md).
 
 ## What sharing (M7) gets from this
 
@@ -212,7 +217,7 @@ real binary and through `docker compose run`. Notes:
   `pronto-vault::scan` and creates the items in that user's spaces, keeping
   their ids. Running it twice doesn't duplicate anything.
 - `pronto export <dir> [--user <name>]`: writes every space as a vault in the
-  [vault format](VAULT_FORMAT.md). Importing an export gives the same data.
+  [vault format](../VAULT_FORMAT.md). Importing an export gives the same data.
 - Both are subcommands of the server binary, so they work inside the Docker
   image (`docker compose run pronto export /backup`).
 
@@ -279,12 +284,12 @@ Done 5 Dec 2026. Notes:
   - backups: a nightly `pg_dump`, encrypted, kept off the machine; restores
     tested; `pronto export` for a readable copy
 - Docs:
-  - [ARCHITECTURE.md](ARCHITECTURE.md): storage, sync, roadmap
-  - [CONVENTIONS.md](CONVENTIONS.md): rules and checklists; file-system rules
+  - [ARCHITECTURE.md](../ARCHITECTURE.md): storage, sync, roadmap
+  - [CONVENTIONS.md](../CONVENTIONS.md): rules and checklists; file-system rules
     go, database rules come in
-  - [VAULT_FORMAT.md](VAULT_FORMAT.md): now the format for devices and
+  - [VAULT_FORMAT.md](../VAULT_FORMAT.md): now the format for devices and
     import/export
-  - [CLIENT_GUIDE.md](CLIENT_GUIDE.md): changes for apps
+  - [CLIENT_GUIDE.md](../CLIENT_GUIDE.md): changes for apps
   - README, CLAUDE.md
 
 **Done when:** `docker compose up` on a clean machine gives a working server,

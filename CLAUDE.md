@@ -18,12 +18,15 @@ Key rules (details in CONVENTIONS.md):
 - The server never shapes screens: resource endpoints with filters only.
 - Each kind (project/task/event/note) has its own typed API schemas.
 - Every write is one transaction (row + change log + field clocks) through
-  `Content`'s `*_inner` methods and `Index::save`/`delete`; never write items
+  `Content`'s `*_inner` methods and `Store::save`/`delete`; never write items
   any other way. Conflicts are per field, latest edit wins, text never lost.
 - Deletes are final on the server and leave markers (cleared after
   `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
 - Before 1.0: no migrations (edit `migrations/0001_init.sql` in place).
-- Why the server stores data in Postgres (M6.5): `docs/M6.5_DATABASE.md`.
+- Decisions and why: `docs/decisions/` (0001: the server stores data in
+  Postgres; files live on the devices).
+- Run one server instance per database (see ARCHITECTURE.md, "Running one
+  instance").
 
 Done means CI passes (tests need Postgres: `docker compose -f compose.dev.yaml up -d`):
 ```sh

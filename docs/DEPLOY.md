@@ -64,6 +64,8 @@ extension for accent-free search.
 1. Create a **Web Service** from your GitHub repository (Koyeb builds the
    `Dockerfile`), or from an image you pushed to a registry.
 2. Region: **Frankfurt** (or another EU region). Instance: **Free**.
+   Scaling: exactly **1** instance (Pronto doesn't support several
+   instances on one database yet; see ARCHITECTURE.md).
 3. Port: **8080**, HTTP. Health check: HTTP `GET /healthz` on 8080.
 4. Environment variables (store the URI and CA as Koyeb **secrets**):
    - `PRONTO_DATABASE_URL`: the URI from step 1, with `verify-full`

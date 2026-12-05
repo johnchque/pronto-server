@@ -505,6 +505,26 @@ async fn pulls_never_skip_changes_from_concurrent_writers(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn large_pushes_fit_but_have_a_limit(pool: PgPool) {
+    let Setup { s, laptop, .. } = setup(pool).await;
+    // A long note written offline: more than axum's default 2 MB body limit.
+    let long = "word ".repeat(700_000);
+    let id = uuid::Uuid::now_v7();
+    let res = push(
+        &s,
+        &laptop,
+        json!([{ "id": 1, "op": "create", "kind": "note", "item_id": id, "at": at(0, "laptop"),
+                 "fields": { "title": "Novel", "body": long } }]),
+    )
+    .await;
+    assert_eq!(res["results"][0]["status"], "applied");
+
+    // Other endpoints keep the default limit.
+    let res = s.post("/api/v1/notes", Some(&laptop), json!({ "title": "Too long", "body": long })).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[sqlx::test]
 async fn a_new_epoch_means_a_full_resync(pool: PgPool) {
     let Setup { s, laptop, phone } = setup(pool).await;
     create_task(&s, &laptop, "Survivor").await;

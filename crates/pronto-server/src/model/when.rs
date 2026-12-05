@@ -76,7 +76,6 @@ impl<'de> serde::Deserialize<'de> for When {
 }
 
 /// In the API spec, a `When` is a string in one of the three forms.
-#[cfg(feature = "openapi")]
 impl utoipa::PartialSchema for When {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         utoipa::openapi::schema::ObjectBuilder::new()
@@ -90,7 +89,6 @@ impl utoipa::PartialSchema for When {
     }
 }
 
-#[cfg(feature = "openapi")]
 impl utoipa::ToSchema for When {
     fn name() -> std::borrow::Cow<'static, str> {
         std::borrow::Cow::Borrowed("When")

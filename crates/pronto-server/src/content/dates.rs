@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 use chrono::{NaiveDate, NaiveTime};
 use chrono_tz::Tz;
 
-use pronto_vault::When;
+use crate::model::When;
 
 use super::Item;
 
@@ -92,7 +92,7 @@ pub fn sort_by_created(items: &mut [Item]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pronto_vault::{Kind, Priority};
+    use crate::model::{Kind, Priority};
     use uuid::Uuid;
 
     const BERLIN: Tz = chrono_tz::Europe::Berlin;

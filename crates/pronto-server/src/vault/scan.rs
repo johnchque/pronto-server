@@ -10,20 +10,17 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use crate::{Document, Kind, Warning};
+use super::document::{Document, Warning};
+use crate::model::Kind;
 
 #[derive(Debug, Clone)]
 pub struct ScannedFile {
     /// Relative to the vault root, e.g. `john/Work/Fix login bug.md`.
     pub path: PathBuf,
-    /// The top-level folder the file lives in.
-    pub space: String,
     /// The folder of the project this item belongs to, relative to the vault
     /// root. For a project file, this is its *parent* project (nesting).
     pub project_dir: Option<PathBuf>,
     pub title: String,
-    /// See [`crate::fs::etag`].
-    pub etag: String,
     pub document: Document,
     pub warnings: Vec<Warning>,
 }
@@ -92,7 +89,7 @@ pub fn scan(root: &Path) -> io::Result<ScanReport> {
     });
 
     let mut by_id: HashMap<Uuid, Vec<PathBuf>> = HashMap::new();
-    for Found { path, title, etag, document, warnings } in found {
+    for Found { path, title, document, warnings } in found {
         let start = if document.kind == Kind::Project { path.parent().and_then(Path::parent) } else { path.parent() };
         let project_dir = start
             .into_iter()
@@ -102,8 +99,7 @@ pub fn scan(root: &Path) -> io::Result<ScanReport> {
         if let Some(id) = document.id {
             by_id.entry(id).or_default().push(path.clone());
         }
-        let space = first_component(&path);
-        report.files.push(ScannedFile { path, space, project_dir, title, etag, document, warnings });
+        report.files.push(ScannedFile { path, project_dir, title, document, warnings });
     }
     report.duplicate_ids = by_id.into_iter().filter(|(_, paths)| paths.len() > 1).collect();
     Ok(report)
@@ -113,7 +109,6 @@ pub fn scan(root: &Path) -> io::Result<ScanReport> {
 struct Found {
     path: PathBuf,
     title: String,
-    etag: String,
     document: Document,
     warnings: Vec<Warning>,
 }
@@ -151,8 +146,7 @@ fn walk(root: &Path, rel_dir: &Path, found: &mut Vec<Found>, errors: &mut Vec<Sc
                     name[..name.len() - 3].to_owned()
                 };
                 let title = parsed.document.title(&fallback).to_owned();
-                let etag = crate::fs::etag(&name, text.as_bytes());
-                found.push(Found { path: rel, title, etag, document: parsed.document, warnings: parsed.warnings });
+                found.push(Found { path: rel, title, document: parsed.document, warnings: parsed.warnings });
             }
             Err(e) => errors.push(ScanError { path: rel, message: e.to_string() }),
         }
@@ -168,10 +162,6 @@ fn sorted_entries(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
 
 fn is_markdown(name: &str) -> bool {
     name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(".md")
-}
-
-fn first_component(path: &Path) -> String {
-    path.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -222,7 +212,7 @@ mod tests {
         assert_eq!(file(&report, "john/work/Website/Launch.md").project_dir, Some(PathBuf::from("john/work/Website")));
         assert_eq!(file(&report, "shared/Home/Home.md").title, "Home");
         let q1 = file(&report, "shared/Home/Q1 plan.md");
-        assert_eq!((q1.space.as_str(), q1.title.as_str()), ("shared", "Q1: plan"));
+        assert_eq!(q1.title, "Q1: plan");
 
         assert_eq!(report.errors.len(), 1);
         assert_eq!(report.errors[0].path, Path::new("stray.md"));

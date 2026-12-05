@@ -139,12 +139,8 @@ impl From<SettingsPatch> for settings::SettingsPatch {
 }
 
 fn settings_response(settings: Settings) -> Response {
-    let etag = format!("\"{}\"", settings.etag);
-    let mut response = Json(SettingsView::from(settings)).into_response();
-    if let Ok(value) = etag.parse() {
-        response.headers_mut().insert(header::ETAG, value);
-    }
-    response
+    let etag = settings.etag.clone();
+    super::etag::with_etag(Json(SettingsView::from(settings)).into_response(), &etag)
 }
 
 /// `GET /api/v1/me/settings`
@@ -174,7 +170,7 @@ pub async fn update_settings(
     headers: HeaderMap,
     Json(patch): Json<SettingsPatch>,
 ) -> ApiResult<Response> {
-    let if_match = super::collections::etag_header(&headers, header::IF_MATCH);
+    let if_match = super::etag::etag_header(&headers, header::IF_MATCH);
     let outcome = state.content.update_settings(auth.user.id, patch.into(), if_match.as_deref(), None).await?;
     Ok(settings_response(outcome.settings))
 }
