@@ -5,6 +5,7 @@ backend for every client (native Android, native macOS, web). It is designed to
 be run by anyone with Docker and Postgres, on a small EU VPS or a Raspberry Pi.
 
 How to build on this design day to day: [CONVENTIONS.md](CONVENTIONS.md).
+How to run it: [DEPLOY.md](DEPLOY.md).
 Why it stores data in a database since M6.5: [M6.5_DATABASE.md](M6.5_DATABASE.md).
 
 ## Principles
@@ -198,7 +199,7 @@ Each milestone ends with something usable and tested.
 |---|-----------|-----------|
 | M5 | ✅ Sync: persistent index reconciled on start, change log, per-field clocks (HLC), pull/push, conflict copies for text, SSE events | Offline edits on two devices merge correctly |
 | M6 | ✅ First client (Android or macOS) on top of M1–M5 | Daily use on one device + web/curl |
-| M6.5 | Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Plan: [M6.5_DATABASE.md](M6.5_DATABASE.md) | Two devices sync with no files on the server |
+| M6.5 | ✅ Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Plan: [M6.5_DATABASE.md](M6.5_DATABASE.md) | Two devices sync with no files on the server |
 | M7 | Sharing: shared spaces, invites, move project between spaces | Your partner edits a shared project |
 
 ### Phase 3: file over app, on every device

@@ -24,5 +24,6 @@ Opening `index.html` directly from disk won't work for that reason.
 | `PRONTO_URL` | `http://localhost:8080` |
 | `PORT`       | `5173`                  |
 
-Every change you make lands as Markdown in the server's vault
-(`data/vault/<username>/…`); the detail panel shows each item's file path.
+Every change you make is stored in the server's database and reaches your
+other devices on their next sync. To see it all as Markdown, run
+`pronto export` (see the main README).

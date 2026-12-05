@@ -18,4 +18,6 @@ USER 65532:65532
 # Configure with PRONTO_DATABASE_URL (required); see README.
 ENV PRONTO_BIND=0.0.0.0:8080
 EXPOSE 8080
+# No shell or curl in this image: the binary checks itself.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD ["/pronto", "healthcheck"]
 ENTRYPOINT ["/pronto"]

@@ -3,6 +3,7 @@
 //! ```text
 //! pronto                                   run the server
 //! pronto openapi                           print the API spec
+//! pronto healthcheck                       exit 0 if the server on PRONTO_BIND answers (for Docker)
 //! pronto import <vault-dir> --user <name>  load a Markdown vault into a user's personal space
 //! pronto export <dir> [--user <name>]      write every space (or one user's) as Markdown
 //! ```
@@ -16,6 +17,7 @@ use tracing::info;
 const USAGE: &str = "usage:
   pronto                                   run the server
   pronto openapi                           print the API spec
+  pronto healthcheck                       exit 0 if the local server answers (for Docker)
   pronto import <vault-dir> --user <name>  load a Markdown vault into a user's personal space
   pronto export <dir> [--user <name>]      write every space (or one user's) as Markdown
 
@@ -25,6 +27,7 @@ The server, import and export read PRONTO_DATABASE_URL (see README).";
 enum Command {
     Serve,
     OpenApi,
+    HealthCheck,
     Import { vault: PathBuf, user: String },
     Export { dir: PathBuf, user: Option<String> },
 }
@@ -54,6 +57,10 @@ fn parse(args: &[String]) -> anyhow::Result<Command> {
             no_extras("openapi")?;
             Command::OpenApi
         }
+        Some("healthcheck") => {
+            no_extras("healthcheck")?;
+            Command::HealthCheck
+        }
         Some("import") => Command::Import {
             vault: path.context("import needs the vault folder")?,
             user: user.context("import needs --user <name>: the account to import into")?,
@@ -82,6 +89,12 @@ async fn main() -> anyhow::Result<()> {
     if command == Command::OpenApi {
         println!("{}", pronto_server::api::openapi().to_pretty_json()?);
         return Ok(());
+    }
+    // `pronto healthcheck`: the image has no shell or curl, so Docker's
+    // HEALTHCHECK runs the binary itself. Needs no database settings.
+    if command == Command::HealthCheck {
+        let healthy = health_check().await;
+        std::process::exit(if healthy { 0 } else { 1 });
     }
 
     // Postgres notices (e.g. "relation already exists, skipping" while
@@ -124,7 +137,7 @@ async fn main() -> anyhow::Result<()> {
             println!("Exported to {}: {} space(s), {} file(s).", dir.display(), report.spaces, report.files);
             Ok(())
         }
-        Command::OpenApi => unreachable!("handled above"),
+        Command::OpenApi | Command::HealthCheck => unreachable!("handled above"),
     }
 }
 
@@ -135,6 +148,23 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     info!(addr = %bind, ?signup, "pronto listening");
     axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())
+}
+
+/// Ask the server on `PRONTO_BIND`'s port for `/healthz` over plain HTTP.
+async fn health_check() -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let port = std::env::var("PRONTO_BIND")
+        .ok()
+        .and_then(|b| b.parse::<std::net::SocketAddr>().ok())
+        .map_or(8080, |addr| addr.port());
+    let attempt = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        stream.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n").await.ok()?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.ok()?;
+        Some(response.starts_with(b"HTTP/1.0 200") || response.starts_with(b"HTTP/1.1 200"))
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), attempt).await.ok().flatten().unwrap_or(false)
 }
 
 async fn shutdown_signal() {
@@ -165,6 +195,7 @@ mod tests {
     fn parses_commands() {
         assert_eq!(parse(&args("")).unwrap(), Command::Serve);
         assert_eq!(parse(&args("openapi")).unwrap(), Command::OpenApi);
+        assert_eq!(parse(&args("healthcheck")).unwrap(), Command::HealthCheck);
         assert_eq!(
             parse(&args("import ./vault --user john")).unwrap(),
             Command::Import { vault: "./vault".into(), user: "john".into() }

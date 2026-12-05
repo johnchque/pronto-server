@@ -58,20 +58,20 @@ jobs:
         with:
           context: .
           load: true
-          tags: pronto:ci
+          # The tag compose.yaml uses, so the smoke test runs this build.
+          tags: pronto:dev
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Smoke test
+      - name: Smoke test (docker compose, as users run it)
         run: |
-          docker network create pronto
-          docker run -d --name db --network pronto -e POSTGRES_USER=pronto -e POSTGRES_PASSWORD=pronto \
-            --health-cmd "pg_isready -U pronto" --health-interval 1s postgres:18-alpine
-          until [ "$(docker inspect -f '{{.State.Health.Status}}' db)" = healthy ]; do sleep 1; done
-          docker run -d --name pronto --network pronto -p 8080:8080 \
-            -e PRONTO_DATABASE_URL=postgres://pronto:pronto@db/pronto pronto:ci
-          curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 localhost:8080/healthz
+          echo "POSTGRES_PASSWORD=ci-only-$(openssl rand -hex 8)" > .env
+          # --wait: until Postgres and Pronto both report healthy.
+          docker compose up -d --no-build --wait --wait-timeout 120
+          curl --fail --silent localhost:8080/healthz
           curl --fail --silent localhost:8080/api/v1/server
           curl --fail --silent localhost:8080/api/v1/openapi.json > /dev/null
+          curl --fail --silent -X POST localhost:8080/api/v1/auth/signup \
+            -H 'content-type: application/json' -d '{"username":"ci","password":"password123"}' > /dev/null
       - name: Logs
         if: always()
-        run: docker logs pronto || true
+        run: docker compose logs || true

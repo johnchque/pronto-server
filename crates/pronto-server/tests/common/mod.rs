@@ -101,6 +101,7 @@ impl TestServer {
 async fn app(pool: PgPool, signup: SignupMode) -> Router {
     let config = Config {
         database_url: String::new(),
+        database_ca: None,
         database_max_connections: 5,
         tombstone_days: 180,
         bind: "127.0.0.1:0".parse().unwrap(),

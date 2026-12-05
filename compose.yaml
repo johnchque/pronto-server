@@ -1,17 +1,20 @@
-# Pronto with its database. Set a real password in a `.env` file next to this
-# file (POSTGRES_PASSWORD=...) before the first start; see README.
+# Pronto with its database. Before the first start, create a `.env` file next
+# to this one (see `.env.example`), then: docker compose up -d
+# This serves plain HTTP; for a server on the internet, see docs/DEPLOY.md.
 services:
   pronto:
     build: .
     image: pronto:dev
     ports:
-      - "8080:8080"
+      - "${PRONTO_PORT:-8080}:8080"
     environment:
       PRONTO_DATABASE_URL: postgres://pronto:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres/pronto
+      PRONTO_SIGNUP: ${PRONTO_SIGNUP:-closed}
     depends_on:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    # Health: the image's HEALTHCHECK (`pronto healthcheck`).
 
   postgres:
     image: postgres:18-alpine
@@ -23,7 +26,7 @@ services:
       # Postgres 18+ images keep their data in a versioned folder under this path.
       - pronto-db:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U pronto"]
+      test: ["CMD-SHELL", "pg_isready -U pronto -d pronto"]
       interval: 5s
       retries: 10
     restart: unless-stopped

@@ -131,7 +131,7 @@ Dependencies point down only: `api` → `content` → `pronto-vault`.
   - Never log tokens, passwords, query strings or note content.
   - Request lines carry the request ID automatically.
 - **Configuration** comes from `PRONTO_*` environment variables, documented in
-  `config.rs` and the README.
+  `config.rs`, the README and `docs/DEPLOY.md`.
 - **Formatting:** `rustfmt.toml` (width 120). Clippy must pass with
   `-D warnings`.
 

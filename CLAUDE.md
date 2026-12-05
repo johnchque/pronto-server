@@ -10,6 +10,7 @@ Read before changing code:
   if a convention changes.
 - `docs/ARCHITECTURE.md`: design decisions and the roadmap (milestones M0…).
 - `docs/VAULT_FORMAT.md`: the file format for the apps and import/export.
+- `docs/DEPLOY.md`: running it (compose, Koyeb + Aiven, backups, upgrades).
 - `docs/CLIENT_GUIDE.md`: what apps rely on. Update it (and its Changes
   list) whenever API behaviour changes.
 
@@ -22,8 +23,7 @@ Key rules (details in CONVENTIONS.md):
 - Deletes are final on the server and leave markers (cleared after
   `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
 - Before 1.0: no migrations (edit `migrations/0001_init.sql` in place).
-- M6.5 (database storage) is in progress; plan and status:
-  `docs/M6.5_DATABASE.md`.
+- Why the server stores data in Postgres (M6.5): `docs/M6.5_DATABASE.md`.
 
 Done means CI passes (tests need Postgres: `docker compose -f compose.dev.yaml up -d`):
 ```sh

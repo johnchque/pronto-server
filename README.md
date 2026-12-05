@@ -19,10 +19,13 @@ and [docs/VAULT_FORMAT.md](docs/VAULT_FORMAT.md) for the file format.
 Pronto needs Postgres (17 or newer). `compose.yaml` runs both:
 
 ```sh
-echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env   # once
-docker compose up --build
+cp .env.example .env            # once; set POSTGRES_PASSWORD (openssl rand -hex 24)
+docker compose up -d --build    # waits for Postgres, then serves on :8080
 curl localhost:8080/api/v1/server
 ```
+
+**Deploying it** (Koyeb + Aiven, a VPS, HTTPS, backups, encryption,
+upgrades): [docs/DEPLOY.md](docs/DEPLOY.md).
 
 Or without Docker for Pronto itself, using the development database:
 
@@ -35,6 +38,7 @@ PRONTO_DATABASE_URL=postgres://pronto:pronto@localhost:5433/pronto \
 | Variable                          | Default        |                                   |
 |-----------------------------------|----------------|-----------------------------------|
 | `PRONTO_DATABASE_URL`             | (required)     | Postgres URL; add `?sslmode=verify-full` for a managed database |
+| `PRONTO_DATABASE_CA`              | (none)         | PEM of the database's CA, for managed databases with their own CA (Aiven) |
 | `PRONTO_DATABASE_MAX_CONNECTIONS` | `5`            | connection pool size              |
 | `PRONTO_TOMBSTONE_DAYS`           | `180`          | how long delete markers are kept; devices offline longer do a full sync |
 | `PRONTO_BIND`                     | `0.0.0.0:8080` | listen address                    |
