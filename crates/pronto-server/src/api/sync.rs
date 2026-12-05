@@ -27,6 +27,7 @@ use super::resources::*;
 use super::{ErrorBody, Json, Query};
 use crate::AppState;
 use crate::accounts::{self, SpaceAccess};
+use crate::api::account::{SettingsPatch, SettingsView};
 use crate::auth::AuthUser;
 use crate::content::hlc::Hlc;
 use crate::content::patch::ItemPatch;
@@ -114,6 +115,9 @@ pub struct Pull {
     /// The server's clock. Move your clock past it, and send it as `seen`
     /// with the edits you make from now on.
     pub clock: Hlc,
+    /// Your settings, when they changed since your cursor (always on a full
+    /// sync); `null` otherwise.
+    pub settings: Option<SettingsView>,
 }
 
 /// Changes since your cursor (a full sync without one).
@@ -155,7 +159,14 @@ pub async fn pull(
     let changes = state.content.changes_since(after.unwrap_or(0), &space_ids, limit + 1).await?;
     let has_more = changes.len() > limit as usize;
     let page = &changes[..changes.len().min(limit as usize)];
-    let last_seq = page.last().map_or(after.unwrap_or(0), |(c, _)| c.seq);
+    let mut last_seq = page.last().map_or(after.unwrap_or(0), |(c, _)| c.seq);
+
+    let settings = state.content.settings(auth.user.id).await?;
+    let settings_changed = reset || settings.seq > after.unwrap_or(0);
+    if !has_more {
+        // The cursor covers the settings too, so they aren't sent again.
+        last_seq = last_seq.max(settings.seq);
+    }
 
     let mut changed = Vec::new();
     let mut deleted = Vec::new();
@@ -180,6 +191,7 @@ pub async fn pull(
         has_more,
         last_mutation_id: state.content.last_mutation_id(auth.device_id).await?,
         clock: state.content.now(),
+        settings: settings_changed.then(|| settings.into()),
     }))
 }
 
@@ -221,6 +233,27 @@ pub struct PushMutation {
 pub struct PushRequest {
     /// In order. At most 500 per request.
     pub mutations: Vec<PushMutation>,
+    /// A change to your settings made on the device. Merged per setting,
+    /// latest edit wins; sending the same change again is harmless.
+    #[serde(default)]
+    pub settings: Option<PushSettings>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PushSettings {
+    /// When the change was made.
+    pub at: Hlc,
+    pub fields: SettingsPatch,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SettingsResult {
+    /// `applied`, `partial`, `superseded` or `rejected`.
+    pub status: MutationStatus,
+    /// Settings skipped because a newer edit exists.
+    pub ignored: Vec<String>,
+    pub error: Option<super::super::error::ErrorDetail>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
@@ -254,6 +287,8 @@ pub struct MutationResult {
 #[derive(Serialize, ToSchema)]
 pub struct PushResponse {
     pub results: Vec<MutationResult>,
+    /// The result of `settings`, if you sent it.
+    pub settings: Option<SettingsResult>,
     pub last_mutation_id: i64,
     /// The server's clock; move your clock past it.
     pub clock: Hlc,
@@ -311,8 +346,34 @@ pub async fn push(
         };
         results.push(result);
     }
+    let settings = match req.settings {
+        None => None,
+        Some(change) => {
+            let wanted = usize::from(change.fields.theme.is_some()) + usize::from(change.fields.timezone.is_some());
+            Some(
+                match state.content.update_settings(auth.user.id, change.fields.into(), None, Some(&change.at)).await {
+                    Ok(outcome) => SettingsResult {
+                        status: match outcome.ignored.len() {
+                            0 => MutationStatus::Applied,
+                            n if n == wanted => MutationStatus::Superseded,
+                            _ => MutationStatus::Partial,
+                        },
+                        ignored: outcome.ignored.iter().map(|f| (*f).to_owned()).collect(),
+                        error: None,
+                    },
+                    Err(crate::content::ContentError::Internal(e)) => return Err(e.into()),
+                    Err(e) => SettingsResult {
+                        status: MutationStatus::Rejected,
+                        ignored: Vec::new(),
+                        error: Some(ApiError::from(e).into_detail()),
+                    },
+                },
+            )
+        }
+    };
     Ok(Json(PushResponse {
         results,
+        settings,
         last_mutation_id: state.content.last_mutation_id(auth.device_id).await?,
         clock: state.content.now(),
     }))
@@ -377,8 +438,9 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
 
 // ---------- events ----------
 
-/// A stream of Server-Sent Events. Each `changes` event (data:
-/// `{"space_id": "…"}`) means something changed in one of your spaces: pull.
+/// A stream of Server-Sent Events. Each `changes` event means "pull now":
+/// data `{"space_id": "…"}` when something changed in one of your spaces,
+/// `{"settings": true}` when your settings changed.
 /// Keep-alive comments are sent every few seconds.
 #[utoipa::path(get, path = "/sync/events", tag = "sync", operation_id = "syncEvents",
     security(("token" = [])),
@@ -392,10 +454,15 @@ pub async fn events(
 ) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let (_, space_ids) = user_spaces(&state, &auth).await?;
     let space_ids: HashSet<Uuid> = space_ids.into_iter().collect();
+    let user_id = auth.user.id;
     let rx = state.content.subscribe();
-    let stream = stream::unfold((rx, space_ids), |(mut rx, space_ids)| async move {
+    let stream = stream::unfold((rx, space_ids), move |(mut rx, space_ids)| async move {
         loop {
             match rx.recv().await {
+                Ok(id) if id == user_id => {
+                    let event = Event::default().event("changes").data("{\"settings\":true}");
+                    return Some((Ok(event), (rx, space_ids)));
+                }
                 Ok(space) => {
                     if space_ids.contains(&space) {
                         let event = Event::default().event("changes").data(format!("{{\"space_id\":\"{space}\"}}"));

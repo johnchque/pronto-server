@@ -85,6 +85,7 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(auth::logout))
         .routes(routes!(account::me))
         .routes(routes!(account::change_password))
+        .routes(routes!(account::get_settings, account::update_settings))
         .routes(routes!(account::list_devices))
         .routes(routes!(account::revoke_device))
         .routes(routes!(admin::list_users, admin::create_user))

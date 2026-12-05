@@ -13,6 +13,7 @@ pub mod dates;
 pub mod hlc;
 pub mod index;
 pub mod patch;
+pub mod settings;
 pub mod sync;
 pub mod transfer;
 
@@ -143,7 +144,8 @@ pub struct Content {
     index: Index,
     write_lock: Mutex<()>,
     clock: Clock,
-    /// Sends the space of every change.
+    /// Sends the space of every item change, and the user whose settings
+    /// changed.
     changed: broadcast::Sender<Uuid>,
 }
 
@@ -155,14 +157,15 @@ impl Content {
         Ok(Self { index, write_lock: Mutex::new(()), clock: Clock::new("server"), changed })
     }
 
-    /// Listen for changes: receives the space of each change.
+    /// Listen for changes: receives the space of each item change, and the
+    /// user of each settings change.
     pub fn subscribe(&self) -> broadcast::Receiver<Uuid> {
         self.changed.subscribe()
     }
 
-    fn notify(&self, space_id: Uuid) {
+    fn notify(&self, space_or_user: Uuid) {
         // No listeners is fine.
-        let _ = self.changed.send(space_id);
+        let _ = self.changed.send(space_or_user);
     }
 
     /// An item, with its body if `with_body`.

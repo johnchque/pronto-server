@@ -76,16 +76,22 @@ pub enum Include {
     Body,
 }
 
-fn parse_tz(tz: Option<&str>) -> ApiResult<Tz> {
+/// The time zone for dates: `tz` if given, else the user's `timezone`
+/// setting, else UTC.
+async fn user_tz(state: &AppState, auth: &AuthUser, tz: Option<&str>) -> ApiResult<Tz> {
     match tz {
-        None => Ok(chrono_tz::UTC),
-        Some(name) => name.parse().map_err(|_| {
-            ApiError::bad_request(
-                "invalid_timezone",
-                format!("Unknown time zone {name:?}; use a name like Europe/Berlin."),
-            )
-        }),
+        Some(name) => parse_tz(name),
+        None => {
+            let setting = state.content.settings(auth.user.id).await?.timezone;
+            Ok(setting.and_then(|name| name.parse().ok()).unwrap_or(chrono_tz::UTC))
+        }
     }
+}
+
+fn parse_tz(name: &str) -> ApiResult<Tz> {
+    name.parse().map_err(|_| {
+        ApiError::bad_request("invalid_timezone", format!("Unknown time zone {name:?}; use a name like Europe/Berlin."))
+    })
 }
 
 /// `"<uuid>"` → `Some(Some(id))`, `"none"` → `Some(None)`, absent → `None`.
@@ -139,7 +145,7 @@ async fn accessible<R: Resource>(state: &AppState, auth: &AuthUser, id: Uuid, wi
 
 /// An etag from `If-Match` / `If-None-Match`, without quotes or `W/`.
 /// `*` (any version) counts as no condition.
-fn etag_header(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
+pub(super) fn etag_header(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
     let value = headers.get(name)?.to_str().ok()?.trim();
     let tag = value.strip_prefix("W/").unwrap_or(value).trim_matches('"');
     (!tag.is_empty() && tag != "*").then(|| tag.to_owned())
@@ -447,7 +453,8 @@ pub struct TaskQuery {
     /// Only tasks dated on or before this day. Today and overdue:
     /// `status=todo&date_to=<today>`.
     date_to: Option<NaiveDate>,
-    /// Time zone for dates and sorting (IANA name); default UTC.
+    /// Time zone for dates and sorting (IANA name); default: your
+    /// `timezone` setting, else UTC.
     tz: Option<String>,
     sort: Option<TaskSort>,
     include: Option<Include>,
@@ -470,7 +477,7 @@ pub async fn list_tasks(
     auth: AuthUser,
     Query(q): Query<TaskQuery>,
 ) -> ApiResult<Json<Page<Task>>> {
-    let tz = parse_tz(q.tz.as_deref())?;
+    let tz = user_tz(&state, &auth, q.tz.as_deref()).await?;
     let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
         spaces,
@@ -511,7 +518,8 @@ pub struct EventQuery {
     from: Option<NaiveDate>,
     /// Only events starting on or before this day.
     to: Option<NaiveDate>,
-    /// Time zone for dates and sorting (IANA name); default UTC.
+    /// Time zone for dates and sorting (IANA name); default: your
+    /// `timezone` setting, else UTC.
     tz: Option<String>,
     include: Option<Include>,
     /// 1–500; default 100.
@@ -532,7 +540,7 @@ pub async fn list_events(
     auth: AuthUser,
     Query(q): Query<EventQuery>,
 ) -> ApiResult<Json<Page<Event>>> {
-    let tz = parse_tz(q.tz.as_deref())?;
+    let tz = user_tz(&state, &auth, q.tz.as_deref()).await?;
     let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
         spaces,

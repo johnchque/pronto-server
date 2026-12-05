@@ -26,7 +26,8 @@ Why it stores data in a database since M6.5: [M6.5_DATABASE.md](M6.5_DATABASE.md
 
 ```text
 Postgres (PRONTO_DATABASE_URL)        THE DATA. Back this up (pg_dump).
-  accounts      users, password hashes, device tokens, spaces + memberships
+  accounts      users, password hashes, device tokens, spaces + memberships,
+                settings
   items         projects, tasks, events, notes (with full-text search)
   sync          change log (with delete markers), field clocks, per-device state
 
@@ -116,6 +117,12 @@ clocks (`content/hlc.rs`):
 - **Delete wins**: edits to a deleted item are dropped and its id isn't
   reused. Deleting a project deletes everything in it; deleting a task
   deletes its subtasks.
+
+**Settings** (`theme`, `timezone`) are per user and sync the same way: each
+setting has its own clock (latest edit wins), a change takes a change
+number from the same sequence as items, pulls include the settings when
+they changed after the cursor, pushes may carry a settings change, and
+`/sync/events` sends `{"settings": true}`.
 
 **Deletes** remove the rows and leave a marker (id, space, kind, change
 number; no content) so devices that were offline learn about them. Markers

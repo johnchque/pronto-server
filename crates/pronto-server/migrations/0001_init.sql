@@ -41,6 +41,22 @@ CREATE TABLE space_members (
 );
 CREATE INDEX space_members_user ON space_members(user_id);
 
+-- A user's settings. No row means all defaults. Each setting remembers when
+-- it was last written (a hybrid logical clock), so edits from several
+-- devices merge like item fields: latest edit wins. `seq` comes from
+-- `change_seq` (like the change log), so devices pull settings changes in
+-- order with everything else.
+CREATE TABLE user_settings (
+    user_id        uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    theme          text NOT NULL DEFAULT 'system' CHECK (theme IN ('system', 'light', 'dark')),
+    timezone       text,                 -- IANA name; NULL: not set
+    theme_clock    text,
+    timezone_clock text,
+    seq            bigint NOT NULL,
+    version        bigint NOT NULL,      -- +1 on every write; the ETag
+    updated_at     timestamptz NOT NULL
+);
+
 -- Search configuration ------------------------------------------------------
 
 -- Like `simple` (no stemming, fine for mixed languages), but ignoring

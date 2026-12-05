@@ -53,6 +53,7 @@ Errors look like `{"error": {"code": "…", "message": "…"}}`.
 | `POST /auth/logout`         | user  | Revoke the current token                            |
 | `GET /me`                   | user  | Your account and the spaces you can access          |
 | `POST /me/password`         | user  | `{current_password, new_password}`; logs out other devices |
+| `GET/PATCH /me/settings`    | user  | Your settings on every device: `theme` (`system`/`light`/`dark`), `timezone` (IANA; lists use it when no `tz` is sent) |
 | `GET /devices`              | user  | Your logged-in devices                              |
 | `DELETE /devices/{id}`      | user  | Log a device out                                    |
 | `GET /admin/users`          | admin | List users                                          |
@@ -89,7 +90,7 @@ lists. For example:
 | A section | `GET /tasks?project_id={id}&section=Packing` (`section=none` for unsectioned) |
 
 A task's date is `scheduled`, else `due`; date bounds use the time zone in
-`tz` (default UTC) so "today" is your today. Task sorting: `sort=date`
+`tz` (default: your `timezone` setting, else UTC) so "today" is your today. Task sorting: `sort=date`
 (default), `priority`, `created` or `title`. **Search** returns items of any
 kind, tagged with `kind`; it matches every word, treats the last as a prefix
 and ignores accents; `snippet` marks hits with `<mark>…</mark>`.

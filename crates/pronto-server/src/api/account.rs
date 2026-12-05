@@ -3,15 +3,18 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use super::ErrorBody;
 use super::{Json, Path};
 use crate::AppState;
 use crate::accounts::{self, SpaceAccess, User};
 use crate::auth::{self as authn, AuthUser};
+use crate::content::settings::{self, Settings, Theme};
 use crate::error::{ApiError, ApiResult};
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -92,4 +95,86 @@ pub async fn revoke_device(
     } else {
         Err(ApiError::not_found())
     }
+}
+
+// ---------- settings ----------
+
+/// Your settings, the same on every device.
+#[derive(Serialize, ToSchema)]
+pub struct SettingsView {
+    pub theme: Theme,
+    /// IANA name, e.g. `Europe/Berlin`; `null` when not set. Lists and
+    /// filters use it when a request has no `tz`.
+    pub timezone: Option<String>,
+    /// When they last changed; `null` if never.
+    pub updated_at: Option<DateTime<Utc>>,
+    /// Send back as `If-Match` so you don't overwrite a change you haven't seen.
+    pub etag: String,
+}
+
+impl From<Settings> for SettingsView {
+    fn from(s: Settings) -> Self {
+        Self { theme: s.theme, timezone: s.timezone, updated_at: s.updated_at, etag: s.etag }
+    }
+}
+
+/// A change to your settings: absent = keep, `null` = back to the default.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPatch {
+    /// `null` resets it to `system`.
+    #[serde(default, deserialize_with = "crate::content::patch::nullable")]
+    #[schema(value_type = Option<Theme>)]
+    pub theme: Option<Option<Theme>>,
+    /// IANA name, e.g. `Europe/Berlin`; `null` clears it.
+    #[serde(default, deserialize_with = "crate::content::patch::nullable")]
+    #[schema(value_type = Option<String>)]
+    pub timezone: Option<Option<String>>,
+}
+
+impl From<SettingsPatch> for settings::SettingsPatch {
+    fn from(p: SettingsPatch) -> Self {
+        Self { theme: p.theme, timezone: p.timezone }
+    }
+}
+
+fn settings_response(settings: Settings) -> Response {
+    let etag = format!("\"{}\"", settings.etag);
+    let mut response = Json(SettingsView::from(settings)).into_response();
+    if let Ok(value) = etag.parse() {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    response
+}
+
+/// `GET /api/v1/me/settings`
+#[utoipa::path(get, path = "/me/settings", tag = "account", operation_id = "getSettings", security(("token" = [])),
+    responses(
+        (status = 200, body = SettingsView, headers(("ETag" = String))),
+        (status = 401, description = "Missing or invalid token", body = ErrorBody),
+    ))]
+pub async fn get_settings(State(state): State<Arc<AppState>>, auth: AuthUser) -> ApiResult<Response> {
+    Ok(settings_response(state.content.settings(auth.user.id).await?))
+}
+
+/// `PATCH /api/v1/me/settings`: change some settings. Your other devices get
+/// them on their next pull.
+#[utoipa::path(patch, path = "/me/settings", tag = "account", operation_id = "updateSettings", security(("token" = [])),
+    params(("If-Match" = Option<String>, Header, description = "The etag you have; 412 if they changed since.")),
+    request_body = SettingsPatch,
+    responses(
+        (status = 200, body = SettingsView, headers(("ETag" = String))),
+        (status = 400, description = "Invalid request (e.g. `invalid_timezone`)", body = ErrorBody),
+        (status = 401, description = "Missing or invalid token", body = ErrorBody),
+        (status = 412, description = "Changed since your etag; reload and retry", body = ErrorBody),
+    ))]
+pub async fn update_settings(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(patch): Json<SettingsPatch>,
+) -> ApiResult<Response> {
+    let if_match = super::collections::etag_header(&headers, header::IF_MATCH);
+    let outcome = state.content.update_settings(auth.user.id, patch.into(), if_match.as_deref(), None).await?;
+    Ok(settings_response(outcome.settings))
 }

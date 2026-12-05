@@ -64,6 +64,18 @@ Other account endpoints: `GET /devices`, `DELETE /devices/{id}` (log a lost
 phone out), `POST /me/password` (logs out every other device), and
 `GET/POST /admin/users` for admins.
 
+**Settings** are per person and the same on every device:
+
+- `GET /me/settings` → `{theme, timezone, updated_at, etag}`.
+  - `theme`: `system` (default; follow the device), `light` or `dark`.
+  - `timezone`: an IANA name (`Europe/Berlin`), or `null` when not set.
+- `PATCH /me/settings` with `{theme?, timezone?}`. Absent keeps a setting;
+  `null` puts it back to the default. `If-Match` works as for items.
+  Unknown zones are `400 invalid_timezone`.
+- Offline, change settings locally and send them with your next push (see
+  Sync). Other devices get them in their next pull.
+- Apply `theme` to the UI. When `timezone` is `null`, use the device's zone.
+
 ## 3. The data
 
 Four kinds of item, each with its own endpoints and type:
@@ -134,7 +146,7 @@ deleted id is never accepted again.
 | `tag` | all | case-insensitive, `#` optional |
 | `date_from`, `date_to` | tasks | by the task's date; undated tasks excluded |
 | `from`, `to` | events | events covering any day in the range |
-| `tz` | tasks, events | IANA zone (`Europe/Berlin`), **send the device's zone** |
+| `tz` | tasks, events | IANA zone (`Europe/Berlin`). Without it: your `timezone` setting, else UTC. **Send the zone your screens use**, so a traveller's phone and the server agree |
 | `sort` | tasks: `date` (default), `priority`, `created`, `title`; notes: `title`, `updated` | |
 | `include=body` | all | add Markdown bodies |
 
@@ -177,8 +189,9 @@ The app keeps a full local copy, works offline, and syncs in the background.
 Three endpoints:
 
 - `GET /sync?cursor=&limit=` → `{reset, changed, deleted, cursor, has_more,
+  last_mutation_id, clock, settings}`
+- `POST /sync` with `{mutations: [...], settings?}` → `{results, settings,
   last_mutation_id, clock}`
-- `POST /sync` with `{mutations: [...]}` → `{results, last_mutation_id, clock}`
 - `GET /sync/events`: a Server-Sent Events stream; a `changes` event means
   "pull now"
 
@@ -190,6 +203,8 @@ Three endpoints:
 - **sync state:** `cursor`, the next mutation id (starts at 1, per device,
   never reused), your HLC state (`last_ms`, `counter`), and `seen` (the
   server `clock` from the last pull).
+- **settings:** the last known `theme` and `timezone`, plus any local change
+  not pushed yet (with the HLC time it was made).
 
 ### Making an edit
 
@@ -223,6 +238,13 @@ Three endpoints:
 
    On a network error or 5xx, keep everything and retry later: pushing again
    is safe.
+
+   A pending settings change goes in the same request:
+   `"settings": {"at": "<hlc>", "fields": {"theme": "dark"}}`. Its result is
+   in `settings`: `applied`, `partial` or `superseded` (names in `ignored`),
+   or `rejected` (see `error`). Like item fields, the latest edit wins per
+   setting, and sending it again is harmless. Clear the pending change once
+   you have a result.
 2. **Pull** with your cursor, repeating while `has_more`:
    - `reset: true`: replace all local items with the snapshot (the following
      pages continue it). This happens on first sync, when your spaces
@@ -230,6 +252,7 @@ Three endpoints:
      is older than the server keeps delete markers (180 days by default).
    - Upsert every item in `changed` (pick the type by `kind`), and remove
      every id in `deleted`.
+   - If `settings` isn't `null`, store it (it's always there on a full sync).
    - Save `cursor`.
 3. **Drop** outbox entries with id ≤ `last_mutation_id`.
 4. **Re-apply** the remaining outbox entries on top of the pulled state
@@ -243,7 +266,8 @@ on each `changes` event, and every few minutes as a fallback.
 - Connect `GET /sync/events` with the `Authorization` header (OkHttp's SSE or
   Ktor on Android, `URLSession` bytes on macOS).
 - Reconnect with backoff when it drops.
-- Ignore the payload; just pull.
+- The payload is `{"space_id": "…"}` (items changed) or `{"settings": true}`;
+  either way, just pull.
 
 ### How conflicts resolve (so the UI can match)
 
@@ -301,7 +325,6 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 - **Sharing spaces** with other users (M7): a pull answers `reset: true`
   when your spaces change.
-- **User settings** (`theme`, `timezone`): M6.5 phase 4.
 - **Recurring items** (`repeat`) show only their stored date (M9).
 - **Reminders, attachments** (M9).
 
@@ -309,6 +332,10 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 Newest first. Server work that changes anything above must add an entry.
 
+- **M6.5 phase 4 (settings):** `GET`/`PATCH /me/settings` (`theme`,
+  `timezone`); `settings` in pulls (when changed, and on full syncs) and in
+  pushes; `{"settings": true}` events. Lists without `tz` use the
+  `timezone` setting instead of UTC.
 - **M6.5 phase 2 (no files on the server):**
   - `path` is gone from every item: the server has no files, and your app
     decides where its own files go (see VAULT_FORMAT.md for the layout).

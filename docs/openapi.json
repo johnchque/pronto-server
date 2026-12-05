@@ -281,6 +281,134 @@
         ]
       }
     },
+    "/api/v1/me/settings": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "`GET /api/v1/me/settings`",
+        "operationId": "getSettings",
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "account"
+        ],
+        "summary": "`PATCH /api/v1/me/settings`: change some settings. Your other devices get\nthem on their next pull.",
+        "operationId": "updateSettings",
+        "parameters": [
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if they changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (e.g. `invalid_timezone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/api/v1/devices": {
       "get": {
         "tags": [
@@ -1007,7 +1135,7 @@
           {
             "name": "tz",
             "in": "query",
-            "description": "Time zone for dates and sorting (IANA name); default UTC.",
+            "description": "Time zone for dates and sorting (IANA name); default: your\n`timezone` setting, else UTC.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1477,7 +1605,7 @@
           {
             "name": "tz",
             "in": "query",
-            "description": "Time zone for dates and sorting (IANA name); default UTC.",
+            "description": "Time zone for dates and sorting (IANA name); default: your\n`timezone` setting, else UTC.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2546,7 +2674,7 @@
         "tags": [
           "sync"
         ],
-        "summary": "A stream of Server-Sent Events. Each `changes` event (data:\n`{\"space_id\": \"…\"}`) means something changed in one of your spaces: pull.\nKeep-alive comments are sent every few seconds.",
+        "summary": "A stream of Server-Sent Events. Each `changes` event means \"pull now\":\ndata `{\"space_id\": \"…\"}` when something changed in one of your spaces,\n`{\"settings\": true}` when your settings changed.\nKeep-alive comments are sent every few seconds.",
         "operationId": "syncEvents",
         "responses": {
           "200": {
@@ -4295,6 +4423,17 @@
           "clock": {
             "$ref": "#/components/schemas/Hlc",
             "description": "The server's clock. Move your clock past it, and send it as `seen`\nwith the edits you make from now on."
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SettingsView",
+                "description": "Your settings, when they changed since your cursor (always on a full\nsync); `null` otherwise."
+              }
+            ]
           }
         }
       },
@@ -4370,6 +4509,17 @@
               "$ref": "#/components/schemas/PushMutation"
             },
             "description": "In order. At most 500 per request."
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PushSettings",
+                "description": "A change to your settings made on the device. Merged per setting,\nlatest edit wins; sending the same change again is harmless."
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -4388,6 +4538,17 @@
               "$ref": "#/components/schemas/MutationResult"
             }
           },
+          "settings": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SettingsResult",
+                "description": "The result of `settings`, if you sent it."
+              }
+            ]
+          },
           "last_mutation_id": {
             "type": "integer",
             "format": "int64"
@@ -4397,6 +4558,23 @@
             "description": "The server's clock; move your clock past it."
           }
         }
+      },
+      "PushSettings": {
+        "type": "object",
+        "required": [
+          "at",
+          "fields"
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Hlc",
+            "description": "When the change was made."
+          },
+          "fields": {
+            "$ref": "#/components/schemas/SettingsPatch"
+          }
+        },
+        "additionalProperties": false
       },
       "SearchHit": {
         "type": "object",
@@ -4461,6 +4639,93 @@
           },
           "user": {
             "$ref": "#/components/schemas/User"
+          }
+        }
+      },
+      "SettingsPatch": {
+        "type": "object",
+        "description": "A change to your settings: absent = keep, `null` = back to the default.",
+        "properties": {
+          "theme": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Theme",
+                "description": "`null` resets it to `system`."
+              }
+            ]
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "IANA name, e.g. `Europe/Berlin`; `null` clears it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SettingsResult": {
+        "type": "object",
+        "required": [
+          "status",
+          "ignored"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/MutationStatus",
+            "description": "`applied`, `partial`, `superseded` or `rejected`."
+          },
+          "ignored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Settings skipped because a newer edit exists."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ErrorDetail"
+              }
+            ]
+          }
+        }
+      },
+      "SettingsView": {
+        "type": "object",
+        "description": "Your settings, the same on every device.",
+        "required": [
+          "theme",
+          "etag"
+        ],
+        "properties": {
+          "theme": {
+            "$ref": "#/components/schemas/Theme"
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "IANA name, e.g. `Europe/Berlin`; `null` when not set. Lists and\nfilters use it when a request has no `tz`."
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When they last changed; `null` if never."
+          },
+          "etag": {
+            "type": "string",
+            "description": "Send back as `If-Match` so you don't overwrite a change you haven't seen."
           }
         }
       },
@@ -4803,6 +5068,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "Theme": {
+        "type": "string",
+        "enum": [
+          "system",
+          "light",
+          "dark"
+        ]
       },
       "User": {
         "type": "object",

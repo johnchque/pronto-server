@@ -217,7 +217,11 @@ impl Index {
     /// markers: clearing must not make recent cursors look "from the future".
     pub async fn max_seq(&self) -> sqlx::Result<i64> {
         sqlx::query_scalar(
-            "SELECT greatest(coalesce(max(seq), 0), (SELECT value::bigint FROM meta WHERE key = 'purged_seq'))
+            "SELECT greatest(
+                 coalesce(max(seq), 0),
+                 (SELECT value::bigint FROM meta WHERE key = 'purged_seq'),
+                 (SELECT coalesce(max(seq), 0) FROM user_settings)
+             )
              FROM changes",
         )
         .fetch_one(&self.pool)
@@ -294,6 +298,41 @@ impl Index {
         Ok(rows.into_iter().filter_map(|(field, clock)| Some((field, clock.parse().ok()?))).collect())
     }
 
+    /// `user`'s stored settings, if they ever changed any.
+    pub async fn settings(&self, user: Uuid) -> sqlx::Result<Option<SettingsRow>> {
+        sqlx::query_as(
+            "SELECT theme, timezone, theme_clock, timezone_clock, seq, version, updated_at
+             FROM user_settings WHERE user_id = $1",
+        )
+        .bind(user)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Store `user`'s settings with a new change number and version.
+    pub async fn save_settings(&self, user: Uuid, row: &SettingsRow) -> sqlx::Result<SettingsRow> {
+        let mut tx = self.begin_write().await?;
+        let saved = sqlx::query_as(
+            "INSERT INTO user_settings
+                 (user_id, theme, timezone, theme_clock, timezone_clock, seq, version, updated_at)
+             VALUES ($1, $2, $3, $4, $5, nextval('change_seq'), 1, now())
+             ON CONFLICT (user_id) DO UPDATE SET
+                 theme = excluded.theme, timezone = excluded.timezone, theme_clock = excluded.theme_clock,
+                 timezone_clock = excluded.timezone_clock, seq = excluded.seq,
+                 version = user_settings.version + 1, updated_at = excluded.updated_at
+             RETURNING theme, timezone, theme_clock, timezone_clock, seq, version, updated_at",
+        )
+        .bind(user)
+        .bind(&row.theme)
+        .bind(&row.timezone)
+        .bind(&row.theme_clock)
+        .bind(&row.timezone_clock)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+
     pub async fn last_mutation_id(&self, device_id: Uuid) -> sqlx::Result<i64> {
         let id: Option<i64> = sqlx::query_scalar("SELECT last_mutation_id FROM sync_clients WHERE device_id = $1")
             .bind(device_id)
@@ -314,6 +353,18 @@ impl Index {
         .await?;
         Ok(())
     }
+}
+
+/// A `user_settings` row.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SettingsRow {
+    pub theme: String,
+    pub timezone: Option<String>,
+    pub theme_clock: Option<String>,
+    pub timezone_clock: Option<String>,
+    pub seq: i64,
+    pub version: i64,
+    pub updated_at: DateTime<Utc>,
 }
 
 /// Give `id` the next change number. Each item keeps only its latest change.
