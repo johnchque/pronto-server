@@ -522,6 +522,20 @@ async fn large_pushes_fit_but_have_a_limit(pool: PgPool) {
     // Other endpoints keep the default limit.
     let res = s.post("/api/v1/notes", Some(&laptop), json!({ "title": "Too long", "body": long })).await;
     assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(res.body["error"]["code"], "payload_too_large");
+
+    // Pushes over 16 MB get the same answer, so apps can split the batch.
+    let huge = "word ".repeat(3_500_000);
+    let res = s
+        .post(
+            "/api/v1/sync",
+            Some(&laptop),
+            json!({ "mutations": [{ "id": 2, "op": "create", "kind": "note", "item_id": uuid::Uuid::now_v7(),
+                    "at": at(0, "laptop"), "fields": { "title": "Huge", "body": huge } }] }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(res.body["error"]["code"], "payload_too_large");
 }
 
 #[sqlx::test]

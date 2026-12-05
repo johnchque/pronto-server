@@ -44,8 +44,14 @@ an app doesn't need them.
 ## 2. Connecting and accounts
 
 1. `GET /server` → `{name: "pronto", version, api, signup, setup_required}`.
-   Check `name == "pronto"` and `api == 1`. If `setup_required`, offer to
-   create the first (admin) account.
+   Check `name == "pronto"` and `api == 1`.
+   - `setup_required: true`: no account exists yet. Signup is allowed now,
+     **even when `signup` is `closed`**: offer to create the first account,
+     which becomes the admin.
+   - `signup: "closed"` and `setup_required: false`: only the admin can
+     create accounts (`POST /admin/users`); show login only. A signup
+     attempt answers `403 signup_closed`.
+   - `signup: "open"`: anyone can sign up.
 2. `POST /auth/signup` or `POST /auth/login` with
    `{username, password, device_name}` → `{token, device, user}`.
    - Use a recognizable `device_name` ("Pixel 9", "MacBook"). It appears in
@@ -239,7 +245,8 @@ Three endpoints:
    On a network error or 5xx, keep everything and retry later: pushing again
    is safe.
 
-   A push body may be up to 16 MB. If you get `413`, send fewer mutations
+   A push body may be up to 16 MB. If you get `413 payload_too_large`, send
+   fewer mutations
    per request (e.g. halve the batch) and continue.
 
    A pending settings change goes in the same request:
@@ -269,8 +276,11 @@ on each `changes` event, and every few minutes as a fallback.
 - Connect `GET /sync/events` with the `Authorization` header (OkHttp's SSE or
   Ktor on Android, `URLSession` bytes on macOS).
 - Reconnect with backoff when it drops.
-- The payload is `{"space_id": "…"}` (items changed) or `{"settings": true}`;
-  either way, just pull.
+- Every event is named `changes`. Its `data` is a JSON object, the
+  `SyncEvent` schema in the spec: `{"space_id": "…"}` (items changed),
+  `{"settings": true}`, or `{}` (the server fell behind and can't say what).
+  Lines starting with `:` are keep-alives; ignore them. Whatever the
+  payload, just pull.
 
 ### How conflicts resolve (so the UI can match)
 
@@ -336,7 +346,10 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 Newest first. Server work that changes anything above must add an entry.
 
 - **Review (Dec 2026):** a sync push may be up to 16 MB (other requests
-  2 MB); a bigger push gets `413`, so send fewer mutations at once.
+  2 MB); a bigger push gets `413 payload_too_large` (in the spec), so send
+  fewer mutations at once. The event payload is now in the spec as
+  `SyncEvent`. The guide spells out that the first signup works while
+  signup is `closed`.
 - **M6.5 phase 4 (settings):** `GET`/`PATCH /me/settings` (`theme`,
   `timezone`); `settings` in pulls (when changed, and on full syncs) and in
   pushes; `{"settings": true}` events. Lists without `tz` use the

@@ -303,6 +303,8 @@ pub struct PushResponse {
         (status = 200, body = PushResponse),
         (status = 400, description = "Invalid request", body = ErrorBody),
         (status = 401, description = "Missing or invalid token", body = ErrorBody),
+        (status = 413, description = "`payload_too_large`: the body is over 16 MB. Send fewer mutations per \
+            request (e.g. halve the batch) and continue.", body = ErrorBody),
     ))]
 pub async fn push(
     State(state): State<Arc<AppState>>,
@@ -439,9 +441,32 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
 
 // ---------- events ----------
 
-/// A stream of Server-Sent Events. Each `changes` event means "pull now":
-/// data `{"space_id": "…"}` when something changed in one of your spaces,
-/// `{"settings": true}` when your settings changed.
+/// The `data` of a `changes` event on `/sync/events`. Either way: pull.
+#[derive(Serialize, ToSchema)]
+pub struct SyncEvent {
+    /// Set when something changed in this space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<Uuid>,
+    /// `true` when your settings changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<bool>,
+}
+
+impl SyncEvent {
+    fn event(self) -> Event {
+        Event::default()
+            .event("changes")
+            .json_data(self)
+            .unwrap_or_else(|_| Event::default().event("changes").data("{}"))
+    }
+}
+
+/// A stream of Server-Sent Events (`text/event-stream`). Every event is named
+/// `changes` and means "pull now"; its `data` is a `SyncEvent` JSON object:
+/// `{"space_id": "…"}` when something changed in one of your spaces,
+/// `{"settings": true}` when your settings changed, or `{}` when the server
+/// can't tell what (it fell behind). Keep-alive comments (`:`) come every few
+/// seconds; ignore them.
 /// Keep-alive comments are sent every few seconds.
 #[utoipa::path(get, path = "/sync/events", tag = "sync", operation_id = "syncEvents",
     security(("token" = [])),
@@ -461,19 +486,19 @@ pub async fn events(
         loop {
             match rx.recv().await {
                 Ok(Changed::Settings(user)) if user == user_id => {
-                    let event = Event::default().event("changes").data("{\"settings\":true}");
+                    let event = SyncEvent { space_id: None, settings: Some(true) }.event();
                     return Some((Ok(event), (rx, space_ids)));
                 }
                 Ok(Changed::Settings(_)) => {}
                 Ok(Changed::Space(space)) => {
                     if space_ids.contains(&space) {
-                        let event = Event::default().event("changes").data(format!("{{\"space_id\":\"{space}\"}}"));
+                        let event = SyncEvent { space_id: Some(space), settings: None }.event();
                         return Some((Ok(event), (rx, space_ids)));
                     }
                 }
                 // Missed some: tell the device to pull, without a space.
                 Err(RecvError::Lagged(_)) => {
-                    return Some((Ok(Event::default().event("changes").data("{}")), (rx, space_ids)));
+                    return Some((Ok(SyncEvent { space_id: None, settings: None }.event()), (rx, space_ids)));
                 }
                 Err(RecvError::Closed) => return None,
             }

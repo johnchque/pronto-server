@@ -63,7 +63,7 @@ pub use crate::error::ErrorBody;
         (name = "search", description = "Full-text search across all kinds"),
         (name = "sync", description = "Offline-first sync: pull changes, push edits, listen for events"),
     ),
-    components(schemas(ErrorBody))
+    components(schemas(ErrorBody, sync::SyncEvent))
 )]
 struct ApiDoc;
 

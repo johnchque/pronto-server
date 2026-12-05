@@ -115,6 +115,9 @@ impl From<JsonRejection> for ApiError {
             JsonRejection::JsonDataError(_) | JsonRejection::JsonSyntaxError(_) => StatusCode::BAD_REQUEST,
             other => other.status(),
         };
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            return Self::new(status, "payload_too_large", "The request body is too large; send less at once.");
+        }
         Self::new(status, "invalid_body", rejection.body_text())
     }
 }

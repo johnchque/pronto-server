@@ -2660,6 +2660,16 @@
                 }
               }
             }
+          },
+          "413": {
+            "description": "`payload_too_large`: the body is over 16 MB. Send fewer mutations per request (e.g. halve the batch) and continue.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2674,7 +2684,7 @@
         "tags": [
           "sync"
         ],
-        "summary": "A stream of Server-Sent Events. Each `changes` event means \"pull now\":\ndata `{\"space_id\": \"…\"}` when something changed in one of your spaces,\n`{\"settings\": true}` when your settings changed.\nKeep-alive comments are sent every few seconds.",
+        "summary": "A stream of Server-Sent Events (`text/event-stream`). Every event is named\n`changes` and means \"pull now\"; its `data` is a `SyncEvent` JSON object:\n`{\"space_id\": \"…\"}` when something changed in one of your spaces,\n`{\"settings\": true}` when your settings changed, or `{}` when the server\ncan't tell what (it fell behind). Keep-alive comments (`:`) come every few\nseconds; ignore them.\nKeep-alive comments are sent every few seconds.",
         "operationId": "syncEvents",
         "responses": {
           "200": {
@@ -4614,11 +4624,12 @@
             "minimum": 0
           },
           "signup": {
-            "$ref": "#/components/schemas/SignupMode"
+            "$ref": "#/components/schemas/SignupMode",
+            "description": "Who may sign up. `closed`: only the very first account (which becomes\nthe admin); after that the admin creates accounts. `open`: anyone."
           },
           "setup_required": {
             "type": "boolean",
-            "description": "No account exists yet: the client should offer to create the first\n(admin) account."
+            "description": "No account exists yet. Signup is then allowed even when `signup` is\n`closed`: offer to create the first (admin) account."
           }
         }
       },
@@ -4794,6 +4805,27 @@
           "done",
           "cancelled"
         ]
+      },
+      "SyncEvent": {
+        "type": "object",
+        "description": "The `data` of a `changes` event on `/sync/events`. Either way: pull.",
+        "properties": {
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Set when something changed in this space."
+          },
+          "settings": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` when your settings changed."
+          }
+        }
       },
       "Task": {
         "type": "object",

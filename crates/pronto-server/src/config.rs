@@ -17,8 +17,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SignupMode {
-    /// Only the very first account can be created through signup; the admin
-    /// creates the rest.
+    /// Only the very first account can be created through signup (even
+    /// though signup is "closed"); the admin creates the rest.
     Closed,
     Open,
 }
