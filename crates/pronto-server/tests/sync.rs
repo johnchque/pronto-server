@@ -552,6 +552,27 @@ async fn a_new_epoch_means_a_full_resync(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn event_streams_end_when_the_server_stops(pool: PgPool) {
+    let Setup { s, phone, .. } = setup(pool).await;
+    let req = Request::builder()
+        .uri("/api/v1/sync/events")
+        .header("authorization", format!("Bearer {phone}"))
+        .body(Body::empty())
+        .unwrap();
+    let mut body = s.app.clone().oneshot(req).await.unwrap().into_body();
+
+    s.shutdown.trigger();
+    // The stream ends (no more frames) instead of staying open forever.
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(frame) = body.frame().await {
+            frame.unwrap();
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "the stream should end promptly on shutdown");
+}
+
+#[sqlx::test]
 async fn events_tell_devices_when_to_pull(pool: PgPool) {
     let Setup { s, laptop, phone } = setup(pool).await;
     let req = Request::builder()

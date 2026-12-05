@@ -19,12 +19,20 @@ providers' documentation and hasn't been tried with Pronto yet.
 | `PRONTO_DATABASE_MAX_CONNECTIONS` | `5` | Keep it below your database plan's connection limit. |
 | `PRONTO_SIGNUP` | `closed` | `closed`: only the first account can sign up, and becomes admin. `open`: anyone who can reach the server can sign up. |
 | `PRONTO_TOMBSTONE_DAYS` | `180` | How long delete markers are kept; devices offline longer do one full sync. |
+| `PRONTO_MAX_PASSWORD_HASHES` | `2` | Password checks (deliberately slow) running at once. Protects small instances from login floods; raise it on machines with more cores. |
 | `PRONTO_BIND` | `0.0.0.0:8080` | Address and port inside the container. |
 | `RUST_LOG` | `info` | Log level. Logs never contain tokens, passwords or note content. |
 
-Health: `GET /healthz` answers `ok`. The image's `HEALTHCHECK` runs
-`pronto healthcheck`, so Docker and Compose report the container as healthy
-once it serves requests.
+Health:
+- `GET /healthz` answers `ok` while the process runs. Use it for the
+  platform's restart check (Koyeb's health check, the image's
+  `HEALTHCHECK` via `pronto healthcheck`).
+- `GET /readyz` answers `ok` only when the database answers too, else `503`.
+  Use it for uptime monitoring (e.g. a free uptime checker), **not** for
+  restarts: a database outage would otherwise restart Pronto in a loop.
+
+On stop (SIGTERM), Pronto ends the apps' live event streams and exits within
+a second; the apps reconnect.
 
 **Right after the first deploy, sign up.** With `PRONTO_SIGNUP=closed` the
 first account becomes the admin, so create yours before sharing the

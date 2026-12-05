@@ -1,7 +1,8 @@
 //! Passwords, device tokens, login rate limiting and the `AuthUser` extractor.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use argon2::Argon2;
@@ -12,6 +13,7 @@ use axum::http::request::Parts;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
+use tokio::sync::{OnceCell, Semaphore};
 
 use crate::AppState;
 use crate::accounts::{self, User};
@@ -19,41 +21,74 @@ use crate::error::ApiError;
 
 // ---------- passwords ----------
 
-/// Argon2id with the crate's recommended (OWASP) parameters. Runs on the
-/// blocking pool because it intentionally takes tens of milliseconds.
-pub async fn hash_password(password: String) -> anyhow::Result<String> {
-    tokio::task::spawn_blocking(move || {
-        let mut salt = [0u8; 16];
-        getrandom::fill(&mut salt).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
-        let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow::anyhow!("{e}"))?;
-        Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
-            .map(|h| h.to_string())
-            .map_err(|e| anyhow::anyhow!("hashing password: {e}"))
-    })
-    .await?
+/// Hashes and checks passwords with Argon2id (the crate's recommended, OWASP
+/// parameters). Argon2 is slow on purpose, which makes stolen hashes hard to
+/// crack, but also makes it a way to exhaust the CPU: logins with made-up
+/// usernames get past the per-username limiter. So at most `max` run at once
+/// (on the blocking pool); the rest wait in line for up to [`Self::WAIT`],
+/// then get `503 busy` with `Retry-After`.
+pub struct Passwords {
+    permits: Semaphore,
+    /// How many are running now, and the most at once (for tests and logs).
+    running: AtomicUsize,
+    peak: AtomicUsize,
+    dummy: OnceCell<String>,
 }
 
-/// Check `password` against `hash`. With no hash (unknown user) it verifies
-/// against a dummy hash anyway, so response time doesn't reveal whether a
-/// username exists.
-pub async fn verify_password(password: String, hash: Option<String>) -> anyhow::Result<bool> {
-    static DUMMY: OnceLock<String> = OnceLock::new();
-    let dummy = match DUMMY.get() {
-        Some(d) => d.clone(),
-        None => {
-            let d = hash_password("pronto-dummy-password".into()).await?;
-            DUMMY.get_or_init(|| d).clone()
+impl Passwords {
+    pub const WAIT: Duration = Duration::from_secs(10);
+
+    pub fn new(max: usize) -> Self {
+        Self {
+            permits: Semaphore::new(max.max(1)),
+            running: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            dummy: OnceCell::new(),
         }
-    };
-    let known_user = hash.is_some();
-    let hash = hash.unwrap_or(dummy);
-    tokio::task::spawn_blocking(move || {
-        let parsed = PasswordHash::new(&hash).map_err(|e| anyhow::anyhow!("stored hash is invalid: {e}"))?;
-        let ok = Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok();
-        Ok(ok && known_user)
-    })
-    .await?
+    }
+
+    pub async fn hash(&self, password: String) -> Result<String, ApiError> {
+        self.limited(move || {
+            let mut salt = [0u8; 16];
+            getrandom::fill(&mut salt).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+            let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow::anyhow!("{e}"))?;
+            Argon2::default()
+                .hash_password(password.as_bytes(), &salt)
+                .map(|h| h.to_string())
+                .map_err(|e| anyhow::anyhow!("hashing password: {e}"))
+        })
+        .await
+    }
+
+    /// Check `password` against `hash`. With no hash (unknown user) it
+    /// verifies against a dummy hash anyway, so response time doesn't reveal
+    /// whether a username exists.
+    pub async fn verify(&self, password: String, hash: Option<String>) -> Result<bool, ApiError> {
+        let dummy = self.dummy.get_or_try_init(|| self.hash("pronto-dummy-password".into())).await?.clone();
+        let known_user = hash.is_some();
+        let hash = hash.unwrap_or(dummy);
+        self.limited(move || {
+            let parsed = PasswordHash::new(&hash).map_err(|e| anyhow::anyhow!("stored hash is invalid: {e}"))?;
+            Ok(Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok() && known_user)
+        })
+        .await
+    }
+
+    /// Run `work` on the blocking pool once a permit is free.
+    async fn limited<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let Ok(Ok(_permit)) = tokio::time::timeout(Self::WAIT, self.permits.acquire()).await else {
+            tracing::warn!("password hashing is saturated; asking the client to retry");
+            return Err(ApiError::busy(Self::WAIT.as_secs()));
+        };
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        let result = tokio::task::spawn_blocking(work).await;
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        Ok(result.map_err(anyhow::Error::from)??)
+    }
 }
 
 // ---------- device tokens ----------
@@ -208,11 +243,36 @@ mod tests {
 
     #[tokio::test]
     async fn password_roundtrip() {
-        let hash = hash_password("correct horse".into()).await.unwrap();
+        let p = Passwords::new(2);
+        let hash = p.hash("correct horse".into()).await.unwrap();
         assert!(hash.starts_with("$argon2id$"));
-        assert!(verify_password("correct horse".into(), Some(hash.clone())).await.unwrap());
-        assert!(!verify_password("wrong".into(), Some(hash)).await.unwrap());
-        assert!(!verify_password("anything".into(), None).await.unwrap());
+        assert!(p.verify("correct horse".into(), Some(hash.clone())).await.unwrap());
+        assert!(!p.verify("wrong".into(), Some(hash)).await.unwrap());
+        assert!(!p.verify("anything".into(), None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn at_most_max_hashes_run_at_once() {
+        let p = Arc::new(Passwords::new(2));
+        let tasks: Vec<_> = (0..8)
+            .map(|i| {
+                let p = p.clone();
+                tokio::spawn(async move { p.hash(format!("password {i}")).await })
+            })
+            .collect();
+        for t in tasks {
+            assert!(t.await.unwrap().is_ok());
+        }
+        assert_eq!(p.peak.load(Ordering::SeqCst), 2, "8 hashes, never more than 2 together");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_queue_answers_busy() {
+        let p = Passwords::new(1);
+        let _held = p.permits.acquire().await.unwrap(); // someone else is hashing
+        let err = p.hash("x".into()).await.unwrap_err();
+        assert_eq!((err.status.as_u16(), err.code), (503, "busy"));
+        assert_eq!(err.retry_after_secs, Some(Passwords::WAIT.as_secs()));
     }
 
     #[test]

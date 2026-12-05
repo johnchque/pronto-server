@@ -23,6 +23,7 @@ Key rules (details in CONVENTIONS.md):
 - Deletes are final on the server and leave markers (cleared after
   `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
 - Before 1.0: no migrations (edit `migrations/0001_init.sql` in place).
+- Plans for upcoming work: `docs/plans/` (M6.6: hardening after the review).
 - Decisions and why: `docs/decisions/` (0001: the server stores data in
   Postgres; files live on the devices).
 - Run one server instance per database (see ARCHITECTURE.md, "Running one

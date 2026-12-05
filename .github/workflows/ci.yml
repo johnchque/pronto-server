@@ -47,6 +47,15 @@ jobs:
         # Includes the check that docs/openapi.json matches the code.
         run: cargo test --locked
 
+  dependencies:
+    name: Dependencies (advisories, licenses, sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Reads deny.toml. Fails on known vulnerabilities, unmaintained or
+      # yanked crates, unexpected licenses or sources.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   docker:
     name: Docker image
     runs-on: ubuntu-latest

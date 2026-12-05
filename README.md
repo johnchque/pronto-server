@@ -41,6 +41,7 @@ PRONTO_DATABASE_URL=postgres://pronto:pronto@localhost:5433/pronto \
 | `PRONTO_DATABASE_CA`              | (none)         | PEM of the database's CA, for managed databases with their own CA (Aiven) |
 | `PRONTO_DATABASE_MAX_CONNECTIONS` | `5`            | connection pool size              |
 | `PRONTO_TOMBSTONE_DAYS`           | `180`          | how long delete markers are kept; devices offline longer do a full sync |
+| `PRONTO_MAX_PASSWORD_HASHES`      | `2`            | password checks running at once; more wait, then get `503 busy` |
 | `PRONTO_BIND`                     | `0.0.0.0:8080` | listen address                    |
 | `PRONTO_SIGNUP`                   | `closed`       | `closed`: only the first user (admin) signs up; `open`: anyone |
 

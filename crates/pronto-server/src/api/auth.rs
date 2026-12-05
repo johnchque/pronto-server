@@ -56,7 +56,7 @@ pub async fn signup(
         // Fast path; `create_user` re-checks atomically.
         return Err(signup_closed());
     }
-    let password_hash = authn::hash_password(req.password).await?;
+    let password_hash = state.passwords.hash(req.password).await?;
     let user = accounts::create_user(&state.db, NewUser { username, display_name, password_hash }, only_if_first)
         .await
         .map_err(create_user_error)?;
@@ -75,7 +75,7 @@ pub async fn login(State(state): State<Arc<AppState>>, Json(req): Json<LoginRequ
 
     state.login_limiter.check(&username).map_err(ApiError::too_many_requests)?;
     let user = accounts::find_user_by_username(&state.db, &username).await?;
-    let ok = authn::verify_password(req.password, user.as_ref().map(|u| u.password_hash.clone())).await?;
+    let ok = state.passwords.verify(req.password, user.as_ref().map(|u| u.password_hash.clone())).await?;
     let Some(user) = user.filter(|_| ok) else {
         state.login_limiter.record_failure(&username);
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "Wrong username or password."));

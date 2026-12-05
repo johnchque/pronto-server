@@ -37,7 +37,7 @@ pub async fn create_user(
     let username = authn::normalize_username(&req.username)?;
     authn::validate_password(&req.password)?;
     let display_name = authn::clean_name(req.display_name.as_deref(), &username)?;
-    let password_hash = authn::hash_password(req.password).await?;
+    let password_hash = state.passwords.hash(req.password).await?;
     let user = accounts::create_user(&state.db, NewUser { username, display_name, password_hash }, false)
         .await
         .map_err(super::auth::create_user_error)?;

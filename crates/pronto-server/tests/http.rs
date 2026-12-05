@@ -159,3 +159,17 @@ async fn responses_are_compressed_when_asked(pool: PgPool) {
     let plain = s.request("GET", "/api/v1/openapi.json", None, None).await;
     assert_eq!(plain.header("content-encoding"), None);
 }
+
+#[sqlx::test]
+async fn health_and_readiness(pool: PgPool) {
+    let s = TestServer::start(pool, SignupMode::Closed).await;
+    for path in ["/healthz", "/readyz"] {
+        let res = s.request("GET", path, None, None).await;
+        assert_eq!(res.status, StatusCode::OK, "{path}");
+    }
+
+    // The database goes away: still alive, no longer ready.
+    s.pool.close().await;
+    assert_eq!(s.request("GET", "/healthz", None, None).await.status, StatusCode::OK);
+    assert_eq!(s.request("GET", "/readyz", None, None).await.status, StatusCode::SERVICE_UNAVAILABLE);
+}

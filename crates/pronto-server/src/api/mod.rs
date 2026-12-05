@@ -7,9 +7,11 @@
 mod account;
 mod admin;
 mod auth;
-mod collections;
 mod etag;
+mod items;
+mod lists;
 mod resources;
+mod search;
 mod server;
 mod sync;
 
@@ -70,6 +72,27 @@ struct ApiDoc;
 /// The bearer token scheme referenced by protected endpoints.
 struct Security;
 
+/// Search results and sync pulls mix the four kinds (`AnyItem`). Declaring
+/// `kind` as the discriminator lets client generators pick the right type.
+struct KindDiscriminator;
+
+impl Modify for KindDiscriminator {
+    fn modify(&self, spec: &mut Spec) {
+        use utoipa::openapi::RefOr;
+        use utoipa::openapi::schema::{Discriminator, Schema};
+        let Some(components) = spec.components.as_mut() else { return };
+        if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut("AnyItem") {
+            one_of.discriminator = Some(Discriminator::with_mapping(
+                "kind",
+                ["project", "task", "event", "note"].map(|kind| {
+                    let schema = format!("{}{}", kind[..1].to_uppercase(), &kind[1..]);
+                    (kind, format!("#/components/schemas/{schema}"))
+                }),
+            ));
+        }
+    }
+}
+
 impl Modify for Security {
     fn modify(&self, spec: &mut Spec) {
         let components = spec.components.get_or_insert_with(Default::default);
@@ -90,15 +113,15 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(account::list_devices))
         .routes(routes!(account::revoke_device))
         .routes(routes!(admin::list_users, admin::create_user))
-        .routes(routes!(collections::list_projects, collections::projects::create))
-        .routes(routes!(collections::projects::get, collections::projects::update, collections::projects::delete))
-        .routes(routes!(collections::list_tasks, collections::tasks::create))
-        .routes(routes!(collections::tasks::get, collections::tasks::update, collections::tasks::delete))
-        .routes(routes!(collections::list_events, collections::events::create))
-        .routes(routes!(collections::events::get, collections::events::update, collections::events::delete))
-        .routes(routes!(collections::list_notes, collections::notes::create))
-        .routes(routes!(collections::notes::get, collections::notes::update, collections::notes::delete))
-        .routes(routes!(collections::search))
+        .routes(routes!(lists::list_projects, items::projects::create))
+        .routes(routes!(items::projects::get, items::projects::update, items::projects::delete))
+        .routes(routes!(lists::list_tasks, items::tasks::create))
+        .routes(routes!(items::tasks::get, items::tasks::update, items::tasks::delete))
+        .routes(routes!(lists::list_events, items::events::create))
+        .routes(routes!(items::events::get, items::events::update, items::events::delete))
+        .routes(routes!(lists::list_notes, items::notes::create))
+        .routes(routes!(items::notes::get, items::notes::update, items::notes::delete))
+        .routes(routes!(search::search))
         .routes({
             // A device back from a long time offline pushes up to 500 edits,
             // with whole note bodies: allow more than axum's default 2 MB.
@@ -107,6 +130,8 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         })
         .routes(routes!(sync::events));
     let (router, mut spec) = OpenApiRouter::with_openapi(ApiDoc::openapi()).nest("/api/v1", v1).split_for_parts();
+    // After the routes added their schemas (AnyItem comes from them).
+    KindDiscriminator.modify(&mut spec);
     spec.servers = Some(vec![Server::new("/")]);
     (router, spec)
 }
@@ -129,12 +154,33 @@ pub fn router(state: Arc<AppState>) -> Router {
     let docs =
         Router::new().route("/api/v1/openapi.json", get(move || async move { axum::Json(spec.as_ref().clone()) }));
     let app = Router::new()
+        // Liveness: the process answers. Use for the platform's restart check.
         .route("/healthz", get(|| async { "ok" }))
+        // Readiness: the database answers too. Use for monitoring, not for
+        // restarts (a database outage must not restart Pronto in a loop).
+        .route("/readyz", get(readyz))
         .merge(api)
         .merge(docs)
         .fallback(|| async { ApiError::not_found() })
         .with_state(state);
     with_http_layers(app)
+}
+
+/// `GET /readyz`: `ok` when the database answers within 2 s, else `503`.
+async fn readyz(axum::extract::State(state): axum::extract::State<Arc<AppState>>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let check = sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&state.db);
+    match tokio::time::timeout(Duration::from_secs(2), check).await {
+        Ok(Ok(_)) => "ok".into_response(),
+        Ok(Err(e)) => {
+            tracing::warn!("readiness check: database error: {e}");
+            (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response()
+        }
+        Err(_) => {
+            tracing::warn!("readiness check: database didn't answer within 2 s");
+            (StatusCode::SERVICE_UNAVAILABLE, "database unavailable").into_response()
+        }
+    }
 }
 
 /// Cross-cutting HTTP behaviour, outermost first:

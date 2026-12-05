@@ -25,6 +25,38 @@ pub struct AppState {
     pub db: PgPool,
     pub content: content::Content,
     pub login_limiter: auth::LoginLimiter,
+    pub passwords: auth::Passwords,
+    pub shutdown: Shutdown,
+}
+
+/// The app: its routes, and a handle to tell it that the server is stopping.
+pub struct App {
+    pub router: axum::Router,
+    pub shutdown: Shutdown,
+}
+
+/// Tells long-lived responses (the `/sync/events` streams) that the server is
+/// stopping, so they end and graceful shutdown doesn't wait for them forever.
+#[derive(Clone)]
+pub struct Shutdown(tokio::sync::watch::Sender<bool>);
+
+impl Shutdown {
+    fn new() -> Self {
+        Self(tokio::sync::watch::Sender::new(false))
+    }
+
+    /// The server is stopping: end the event streams.
+    pub fn trigger(&self) {
+        self.0.send_replace(true);
+    }
+
+    /// Resolves once [`Shutdown::trigger`] was called (or the app is gone).
+    pub fn stopping(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let mut rx = self.0.subscribe();
+        async move {
+            let _ = rx.wait_for(|stopping| *stopping).await;
+        }
+    }
 }
 
 /// Connect to the database (for the `import`/`export` commands).
@@ -33,20 +65,29 @@ pub async fn connect(config: &Config) -> anyhow::Result<PgPool> {
 }
 
 /// Connect to the database and return the app.
-pub async fn build(config: Config) -> anyhow::Result<axum::Router> {
+pub async fn build(config: Config) -> anyhow::Result<App> {
     let db = db::connect(&config).await?;
     build_with(config, db).await
 }
 
 /// Like [`build`], with a database pool made by the caller (tests use one
 /// fresh database per test). Applies migrations.
-pub async fn build_with(config: Config, db: PgPool) -> anyhow::Result<axum::Router> {
+pub async fn build_with(config: Config, db: PgPool) -> anyhow::Result<App> {
     db::migrate(&db).await?;
     let content = content::Content::open(db.clone()).await?;
-    let state = Arc::new(AppState { config, db, content, login_limiter: Default::default() });
+    let passwords = auth::Passwords::new(config.max_password_hashes);
+    let shutdown = Shutdown::new();
+    let state = Arc::new(AppState {
+        config,
+        db,
+        content,
+        login_limiter: Default::default(),
+        passwords,
+        shutdown: shutdown.clone(),
+    });
     purge_markers(&state).await;
     tokio::spawn(purge_markers_daily(Arc::downgrade(&state)));
-    Ok(api::router(state))
+    Ok(App { router: api::router(state), shutdown })
 }
 
 /// Clear delete markers older than `PRONTO_TOMBSTONE_DAYS`.

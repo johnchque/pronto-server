@@ -5,6 +5,7 @@
 //! | `PRONTO_DATABASE_URL`              | (required)     | Postgres URL, e.g. `postgres://pronto:secret@db/pronto`; add `?sslmode=verify-full` for a managed database |
 //! | `PRONTO_DATABASE_CA`               | (none)         | PEM of the CA that signs the database's certificate (managed databases like Aiven), for `sslmode=verify-full` |
 //! | `PRONTO_DATABASE_MAX_CONNECTIONS`  | `5`            | connection pool size (free plans allow few connections) |
+//! | `PRONTO_MAX_PASSWORD_HASHES`       | `2`            | password checks (Argon2) running at once; more wait, then get `503 busy` |
 //! | `PRONTO_TOMBSTONE_DAYS`            | `180`          | how long delete markers are kept; devices offline longer do a full sync |
 //! | `PRONTO_BIND`                      | `0.0.0.0:8080` | listen address                   |
 //! | `PRONTO_SIGNUP`                    | `closed`       | `closed`: only the first user may sign up (and becomes admin); `open`: anyone may |
@@ -29,6 +30,7 @@ pub struct Config {
     pub database_ca: Option<String>,
     pub database_max_connections: u32,
     pub tombstone_days: u32,
+    pub max_password_hashes: usize,
     pub bind: SocketAddr,
     pub signup: SignupMode,
 }
@@ -47,6 +49,12 @@ impl Config {
                 .filter(|n| *n > 0)
                 .context("PRONTO_DATABASE_MAX_CONNECTIONS must be a positive number")?,
         };
+        let max_password_hashes = match std::env::var("PRONTO_MAX_PASSWORD_HASHES") {
+            Err(_) => 2,
+            Ok(n) => {
+                n.parse().ok().filter(|n| *n > 0).context("PRONTO_MAX_PASSWORD_HASHES must be a positive number")?
+            }
+        };
         let tombstone_days = match std::env::var("PRONTO_TOMBSTONE_DAYS") {
             Err(_) => 180,
             Ok(n) => {
@@ -62,6 +70,14 @@ impl Config {
             Ok("open") => SignupMode::Open,
             Ok(other) => bail!("PRONTO_SIGNUP must be `closed` or `open`, got {other:?}"),
         };
-        Ok(Self { database_url, database_ca, database_max_connections, tombstone_days, bind, signup })
+        Ok(Self {
+            database_url,
+            database_ca,
+            database_max_connections,
+            tombstone_days,
+            max_password_hashes,
+            bind,
+            signup,
+        })
     }
 }

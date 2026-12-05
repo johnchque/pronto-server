@@ -38,7 +38,9 @@ an app doesn't need them.
 | 404 | Doesn't exist **or isn't yours** | Treat as gone |
 | 409 | `username_taken` | Explain |
 | 412 | `edit_conflict`: the item changed since you loaded it | Reload it, show the latest version |
+| 413 | `payload_too_large`: request body too big (a sync push over 16 MB) | Send fewer mutations at once |
 | 429 | `too_many_attempts` (login), with `Retry-After` seconds | Wait |
+| 503 | `busy` (too many logins at once), with `Retry-After` seconds | Wait, then retry |
 | 5xx / network | Server or connection problem | Retry later; offline-first apps just keep queueing |
 
 ## 2. Connecting and accounts
@@ -338,13 +340,20 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 - **Sharing spaces** with other users (M7): a pull answers `reset: true`
   when your spaces change.
-- **Recurring items** (`repeat`) show only their stored date (M9).
-- **Reminders, attachments** (M9).
+- **Recurring items** (`repeat`) show only their stored date (M8).
+- **Reminders** (M9) and **attachments** (M10).
 
 ## Changes
 
 Newest first. Server work that changes anything above must add an entry.
 
+- **M6.6 (hardening):**
+  - Login, signup and password changes can answer `503 busy` with
+    `Retry-After` when the server is flooded with logins: wait and retry.
+  - The spec declares `kind` as the discriminator of `AnyItem` (search and
+    sync), with a mapping to `Project`, `Task`, `Event`, `Note`.
+  - When the server stops or redeploys, `/sync/events` ends cleanly;
+    reconnect with backoff as before.
 - **Review (Dec 2026):** a sync push may be up to 16 MB (other requests
   2 MB); a bigger push gets `413 payload_too_large` (in the spec), so send
   fewer mutations at once. The event payload is now in the spec as

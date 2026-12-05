@@ -146,7 +146,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let app = pronto_server::build(config).await?;
     let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| format!("binding {bind}"))?;
     info!(addr = %bind, ?signup, "pronto listening");
-    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    let shutdown = app.shutdown.clone();
+    let stop = async move {
+        shutdown_signal().await;
+        // End the event streams; otherwise graceful shutdown waits for them.
+        shutdown.trigger();
+    };
+    axum::serve(listener, app.router).with_graceful_shutdown(stop).await?;
     Ok(())
 }
 

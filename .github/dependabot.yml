@@ -1,0 +1,20 @@
+# Weekly pull requests for dependency updates. Review them like any change:
+# CI (tests, cargo-deny, the Docker smoke test) must pass.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # Minor and patch updates in one pull request, to keep the noise down.
+      rust-minor:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

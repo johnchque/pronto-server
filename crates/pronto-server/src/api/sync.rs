@@ -419,7 +419,7 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
 
     // Creates: the space, like `POST /{collection}`.
     let space = match raw.op {
-        MutationOp::Create => Some(super::collections::target_space(state, spaces, space_id, &patch).await?),
+        MutationOp::Create => Some(super::items::target_space(state, spaces, space_id, &patch).await?),
         _ => None,
     };
 
@@ -482,23 +482,29 @@ pub async fn events(
     let space_ids: HashSet<Uuid> = space_ids.into_iter().collect();
     let user_id = auth.user.id;
     let rx = state.content.subscribe();
-    let stream = stream::unfold((rx, space_ids), move |(mut rx, space_ids)| async move {
+    let stopping = Box::pin(state.shutdown.stopping());
+    let stream = stream::unfold((rx, space_ids, stopping), move |(mut rx, space_ids, mut stopping)| async move {
         loop {
-            match rx.recv().await {
+            let received = tokio::select! {
+                // The server is stopping: end the stream (apps reconnect).
+                () = &mut stopping => return None,
+                received = rx.recv() => received,
+            };
+            match received {
                 Ok(Changed::Settings(user)) if user == user_id => {
                     let event = SyncEvent { space_id: None, settings: Some(true) }.event();
-                    return Some((Ok(event), (rx, space_ids)));
+                    return Some((Ok(event), (rx, space_ids, stopping)));
                 }
                 Ok(Changed::Settings(_)) => {}
                 Ok(Changed::Space(space)) => {
                     if space_ids.contains(&space) {
                         let event = SyncEvent { space_id: Some(space), settings: None }.event();
-                        return Some((Ok(event), (rx, space_ids)));
+                        return Some((Ok(event), (rx, space_ids, stopping)));
                     }
                 }
                 // Missed some: tell the device to pull, without a space.
                 Err(RecvError::Lagged(_)) => {
-                    return Some((Ok(SyncEvent { space_id: None, settings: None }.event()), (rx, space_ids)));
+                    return Some((Ok(SyncEvent { space_id: None, settings: None }.event()), (rx, space_ids, stopping)));
                 }
                 Err(RecvError::Closed) => return None,
             }

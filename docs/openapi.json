@@ -2805,7 +2805,16 @@
             ]
           }
         ],
-        "description": "Any of the four, tagged with `kind`. Used where kinds are mixed (search)."
+        "description": "Any of the four, tagged with `kind`. Used where kinds are mixed (search).",
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "event": "#/components/schemas/Event",
+            "note": "#/components/schemas/Note",
+            "project": "#/components/schemas/Project",
+            "task": "#/components/schemas/Task"
+          }
+        }
       },
       "ChangePassword": {
         "type": "object",

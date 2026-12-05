@@ -45,10 +45,10 @@ pub async fn change_password(
     Json(req): Json<ChangePassword>,
 ) -> ApiResult<StatusCode> {
     authn::validate_password(&req.new_password)?;
-    if !authn::verify_password(req.current_password, Some(auth.user.password_hash.clone())).await? {
+    if !state.passwords.verify(req.current_password, Some(auth.user.password_hash.clone())).await? {
         return Err(ApiError::forbidden("invalid_credentials", "Current password is wrong."));
     }
-    let hash = authn::hash_password(req.new_password).await?;
+    let hash = state.passwords.hash(req.new_password).await?;
     accounts::change_password(&state.db, auth.user.id, &hash, auth.device_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

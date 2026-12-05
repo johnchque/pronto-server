@@ -220,17 +220,25 @@ Each milestone ends with something usable and tested.
 | M5 | ✅ Sync: persistent index reconciled on start, change log, per-field clocks (HLC), pull/push, conflict copies for text, SSE events | Offline edits on two devices merge correctly |
 | M6 | ✅ First client (Android or macOS) on top of M1–M5 | Daily use on one device + web/curl |
 | M6.5 | ✅ Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Decision: [0001](decisions/0001-database-storage.md) | Two devices sync with no files on the server |
-| M7 | Sharing: shared spaces, invites, move project between spaces | Your partner edits a shared project |
+| M6.6 | Hardening after the architecture review: limit concurrent password hashing, end event streams on shutdown, admin password reset, dependency checks in CI, `/readyz`, spec discriminator; then account deletion and data download. Plan: [plans/m6.6-hardening.md](plans/m6.6-hardening.md) | The free instance survives a login flood, deploys don't hang, nobody is locked out for good |
 
-### Phase 3: file over app, on every device
+### Phase 3: sharing and richer items
 
 | # | Milestone | Done when |
 |---|-----------|-----------|
-| M8 | Apps watch their own vault folder: edits from Obsidian/editors turn into sync mutations (no server change) | Edit a file in Obsidian on the Mac, see it on the phone |
-| M9 | Recurring tasks (RRULE), reminders, attachments | Weekly task regenerates on completion |
-| M10 | Second native client + web app served by the server | All three clients on one server |
+| M7 | Sharing: shared spaces, invites, move a project between spaces | Your partner edits a shared project |
+| M8 | Recurring tasks: one server rule for the next date and for what completing a recurring task does, so every app agrees | A weekly task comes back for next week when completed |
+| M9 | Reminders: stored on items (e.g. "15 minutes before"); each app schedules its own local notifications. No server push for now | A reminder set on the phone rings on the Mac too |
+| M10 | Attachments. Needs a storage decision first: Postgres (simple, small files) or EU object storage (photos, PDFs) | A photo on a task syncs to every device |
+
+### Apps
+
+Built in their own repositories, from [CLIENT_GUIDE.md](CLIENT_GUIDE.md):
+Android (in progress), macOS (with a local vault it watches, so edits in
+Obsidian sync), and web.
 
 ### Later
 
 iCalendar feed / CalDAV, three-way merge for note bodies, OIDC login,
-`/metrics`, backups helper, import from Todoist.
+`/metrics`, server push notifications, running several server instances,
+import from Todoist.

@@ -60,3 +60,15 @@ fn every_operation_is_documented_for_clients() {
     assert_eq!(unique.len(), ids.len(), "duplicate operationIds");
     assert_eq!(ids.len(), 36);
 }
+
+#[test]
+fn mixed_kinds_have_a_discriminator() {
+    let spec: serde_json::Value = serde_json::from_str(&current_spec()).unwrap();
+    let any = &spec["components"]["schemas"]["AnyItem"];
+    assert_eq!(any["discriminator"]["propertyName"], "kind");
+    for (kind, schema) in [("project", "Project"), ("task", "Task"), ("event", "Event"), ("note", "Note")] {
+        let target = format!("#/components/schemas/{schema}");
+        assert_eq!(any["discriminator"]["mapping"][kind], target.as_str());
+        assert!(spec["components"]["schemas"][schema].is_object(), "{schema} exists");
+    }
+}

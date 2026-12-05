@@ -4,6 +4,7 @@ description = "Self-hostable sync server for tasks, events and notes."
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
+publish = false
 
 [[bin]]
 name = "pronto"
@@ -36,4 +37,6 @@ utoipa-axum.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# Paused time, for tests that would otherwise wait out real timeouts.
+tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

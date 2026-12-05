@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 pub struct TestServer {
     pub app: Router,
+    pub shutdown: pronto_server::Shutdown,
     pub pool: PgPool,
     pub signup: SignupMode,
 }
@@ -33,14 +34,14 @@ impl Response {
 
 impl TestServer {
     pub async fn start(pool: PgPool, signup: SignupMode) -> Self {
-        let app = app(pool.clone(), signup).await;
-        Self { app, pool, signup }
+        let pronto_server::App { router: app, shutdown } = app(pool.clone(), signup).await;
+        Self { app, shutdown, pool, signup }
     }
 
     /// A second server instance on the same database, as when several
     /// servers run behind a load balancer.
     pub async fn second_instance(&self) -> Router {
-        app(self.pool.clone(), self.signup).await
+        app(self.pool.clone(), self.signup).await.router
     }
 
     /// Start a new server on the same database, as after a restart.
@@ -98,12 +99,13 @@ impl TestServer {
     }
 }
 
-async fn app(pool: PgPool, signup: SignupMode) -> Router {
+async fn app(pool: PgPool, signup: SignupMode) -> pronto_server::App {
     let config = Config {
         database_url: String::new(),
         database_ca: None,
         database_max_connections: 5,
         tombstone_days: 180,
+        max_password_hashes: 2,
         bind: "127.0.0.1:0".parse().unwrap(),
         signup,
     };

@@ -1,0 +1,50 @@
+# cargo-deny: checks dependencies in CI (`cargo deny check`).
+# https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+# Security advisories (RustSec): known vulnerabilities and unmaintained or
+# yanked crates fail the check.
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # chrono and chrono-tz were declared unmaintained (Dec 2026). Pronto uses
+    # them for every date and time zone, and sqlx uses chrono too, so
+    # replacing them is a planned migration (docs/plans/m6.6-hardening.md,
+    # A7), not a quick fix. Remove these lines when it's done.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; migration planned (M6.6 A7)" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; migration planned (M6.6 A7)" },
+]
+
+# Licenses we accept for dependencies (all permissive, compatible with
+# shipping an open-source server).
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+# Pronto's own crate isn't published to crates.io, so its license isn't
+# checked here (see the repository's license instead).
+[licenses.private]
+ignore = true
+
+[bans]
+# Several versions of one crate are common in Rust trees; report, don't fail.
+multiple-versions = "warn"
+wildcards = "deny"
+
+# Only crates.io.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

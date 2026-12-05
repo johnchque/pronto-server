@@ -174,11 +174,11 @@ Dependencies point down only: `api` → `content` → `vault` → `model`
 
 **Adding a filter:** a `Filter` field and `push_filter` in `store.rs` (plus an
 exact Rust check if it depends on time zones), the query-parameter struct and
-handler in `api/collections.rs`, a test in `tests/lists.rs`.
+handler in `api/lists.rs`, a test in `tests/lists.rs`.
 
 **Adding an endpoint:**
 - A handler with `#[utoipa::path]`, registered with `routes!`, using the
   error shape and status codes above and a camelCase `operationId`.
 - Tests through HTTP.
 - Refresh the spec.
-- If it's another kind of resource, reuse `member_endpoints!`.
+- If it's another kind of resource, reuse `member_endpoints!` (`api/items.rs`).
