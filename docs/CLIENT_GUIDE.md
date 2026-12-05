@@ -354,6 +354,12 @@ Newest first. Server work that changes anything above must add an entry.
     sync), with a mapping to `Project`, `Task`, `Event`, `Note`.
   - When the server stops or redeploys, `/sync/events` ends cleanly;
     reconnect with backoff as before.
+  - `updated_at` and the account timestamps have at most microsecond
+    precision (e.g. `…T20:27:00.127088Z`), the same whether you get an item
+    from a write or read it later. Parse them as RFC 3339 and don't rely on
+    the number of fraction digits.
+  - Time zone names are matched case-insensitively (`europe/berlin` works),
+    and the server's time zone data is built in.
 - **Review (Dec 2026):** a sync push may be up to 16 MB (other requests
   2 MB); a bigger push gets `413 payload_too_large` (in the spec), so send
   fewer mutations at once. The event payload is now in the spec as

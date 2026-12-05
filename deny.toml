@@ -9,14 +9,7 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # chrono and chrono-tz were declared unmaintained (Dec 2026). Pronto uses
-    # them for every date and time zone, and sqlx uses chrono too, so
-    # replacing them is a planned migration (docs/plans/m6.6-hardening.md,
-    # A7), not a quick fix. Remove these lines when it's done.
-    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; migration planned (M6.6 A7)" },
-    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; migration planned (M6.6 A7)" },
-]
+ignore = []
 
 # Licenses we accept for dependencies (all permissive, compatible with
 # shipping an open-source server).
@@ -34,8 +27,8 @@ allow = [
 ]
 confidence-threshold = 0.9
 
-# Pronto's own crate isn't published to crates.io, so its license isn't
-# checked here (see the repository's license instead).
+# Pronto's own crate (AGPL-3.0-or-later, see LICENSE) isn't published to
+# crates.io; the allow-list above is for dependencies only.
 [licenses.private]
 ignore = true
 

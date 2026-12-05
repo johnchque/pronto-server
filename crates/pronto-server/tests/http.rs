@@ -79,7 +79,7 @@ async fn edits_synced_from_other_devices_are_detected(pool: PgPool) {
     let etag = quoted(task["etag"].as_str().unwrap());
 
     // Another device pushes an edit through sync.
-    let at = format!("{:016}-0000-phone", chrono::Utc::now().timestamp_millis() + 1000);
+    let at = format!("{:016}-0000-phone", jiff::Timestamp::now().as_millisecond() + 1000);
     let pushed = s
         .post(
             "/api/v1/sync",

@@ -29,7 +29,7 @@ async fn setup(pool: PgPool) -> (TestServer, String, String) {
 
 /// A clock value `offset_ms` from now, made on `node`.
 fn at(offset_ms: i64, node: &str) -> String {
-    format!("{:016}-0000-{node}", chrono::Utc::now().timestamp_millis() + offset_ms)
+    format!("{:016}-0000-{node}", jiff::Timestamp::now().as_millisecond() + offset_ms)
 }
 
 async fn pull(s: &TestServer, token: &str, cursor: Option<&str>) -> Value {
@@ -87,6 +87,10 @@ async fn validation(pool: PgPool) {
         assert_eq!(res.body["error"]["code"], code, "{body}");
     }
     assert_eq!(s.get("/api/v1/me/settings", &t).await.body["etag"], "0", "nothing was written");
+
+    // Zone names are matched case-insensitively and stored as written.
+    let res = s.patch("/api/v1/me/settings", &t, json!({ "timezone": "europe/berlin" })).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
 }
 
 #[sqlx::test]

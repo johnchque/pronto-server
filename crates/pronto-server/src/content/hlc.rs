@@ -15,7 +15,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Mutex;
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 /// How far ahead of the server a device's clock may be.
 pub const MAX_DRIFT_MS: u64 = 60_000;
@@ -95,7 +95,7 @@ impl Clock {
     }
 
     fn wall_ms() -> u64 {
-        u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
+        u64::try_from(Timestamp::now().as_millisecond()).unwrap_or(0)
     }
 
     /// A timestamp later than every one this clock has produced or seen.

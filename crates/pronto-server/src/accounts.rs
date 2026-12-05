@@ -1,6 +1,6 @@
 //! Account queries: users, devices, spaces.
 
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -15,15 +15,21 @@ pub struct User {
     #[serde(skip)]
     pub password_hash: String,
     pub is_admin: bool,
-    pub created_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    #[schema(value_type = String, format = DateTime)]
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct Device {
     pub id: Uuid,
     pub name: String,
-    pub created_at: DateTime<Utc>,
-    pub last_seen_at: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    #[schema(value_type = String, format = DateTime)]
+    pub created_at: Timestamp,
+    #[sqlx(try_from = "crate::db::OptionalTimestamp")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub last_seen_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
@@ -68,7 +74,7 @@ pub async fn user_count(db: &PgPool) -> sqlx::Result<i64> {
 /// advisory lock, so two simultaneous first signups can't both win.
 pub async fn create_user(db: &PgPool, new: NewUser, only_if_first: bool) -> Result<User, CreateUserError> {
     let user_id = Uuid::now_v7();
-    let now = Utc::now();
+    let now = jiff_sqlx::Timestamp::from(Timestamp::now());
     let mut tx = db.begin().await?;
     // Serialize account creation, so two simultaneous "first" signups can't
     // both see an empty table and both become admin.
@@ -144,7 +150,7 @@ pub async fn create_device(db: &PgPool, user_id: Uuid, name: &str) -> anyhow::Re
     .bind(user_id)
     .bind(name)
     .bind(auth::token_hash(&token))
-    .bind(Utc::now())
+    .bind(jiff_sqlx::Timestamp::from(Timestamp::now()))
     .fetch_one(db)
     .await?;
     Ok((device, token))
@@ -163,11 +169,11 @@ pub async fn authenticate(db: &PgPool, token_hash: &[u8]) -> sqlx::Result<Option
         .fetch_one(db)
         .await?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     sqlx::query("UPDATE devices SET last_seen_at = $1 WHERE id = $2 AND (last_seen_at IS NULL OR last_seen_at < $3)")
-        .bind(now)
+        .bind(jiff_sqlx::Timestamp::from(now))
         .bind(device_id)
-        .bind(now - chrono::Duration::minutes(1))
+        .bind(jiff_sqlx::Timestamp::from(now - SignedDuration::from_mins(1)))
         .execute(db)
         .await?;
     Ok(Some((user, device_id)))

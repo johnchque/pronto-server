@@ -11,8 +11,8 @@
 
 use std::cmp::Reverse;
 
-use chrono::{NaiveDate, NaiveTime};
-use chrono_tz::Tz;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
 
 use crate::model::When;
 
@@ -20,24 +20,24 @@ use super::Item;
 
 /// The calendar day (and time, unless it's a date-only value) of `w` for
 /// someone in `tz`.
-pub fn local(w: When, tz: Tz) -> (NaiveDate, Option<NaiveTime>) {
+pub fn local(w: When, tz: &TimeZone) -> (Date, Option<Time>) {
     match w {
         When::Date(d) => (d, None),
         When::Local(dt) => (dt.date(), Some(dt.time())),
-        When::Absolute(dt) => {
-            let local = dt.with_timezone(&tz).naive_local();
+        When::Absolute(at, _) => {
+            let local = tz.to_datetime(at);
             (local.date(), Some(local.time()))
         }
     }
 }
 
 /// The day (and time) a task shows up on.
-pub fn task_date(item: &Item, tz: Tz) -> Option<(NaiveDate, Option<NaiveTime>)> {
+pub fn task_date(item: &Item, tz: &TimeZone) -> Option<(Date, Option<Time>)> {
     item.scheduled.or(item.due).map(|w| local(w, tz))
 }
 
 /// The days an event covers.
-pub fn event_days(item: &Item, tz: Tz) -> Option<(NaiveDate, NaiveDate)> {
+pub fn event_days(item: &Item, tz: &TimeZone) -> Option<(Date, Date)> {
     let (first, _) = local(item.start?, tz);
     let last = item.end.map(|w| local(w, tz).0).filter(|d| *d >= first).unwrap_or(first);
     Some((first, last))
@@ -45,19 +45,19 @@ pub fn event_days(item: &Item, tz: Tz) -> Option<(NaiveDate, NaiveDate)> {
 
 /// Whether a task's date is within `from..=to` (open ends allowed). Undated
 /// tasks never match a date range.
-pub fn task_in_range(item: &Item, from: Option<NaiveDate>, to: Option<NaiveDate>, tz: Tz) -> bool {
+pub fn task_in_range(item: &Item, from: Option<Date>, to: Option<Date>, tz: &TimeZone) -> bool {
     task_date(item, tz).is_some_and(|(d, _)| from.is_none_or(|f| d >= f) && to.is_none_or(|t| d <= t))
 }
 
 /// Whether an event covers any day within `from..=to`.
-pub fn event_in_range(item: &Item, from: Option<NaiveDate>, to: Option<NaiveDate>, tz: Tz) -> bool {
+pub fn event_in_range(item: &Item, from: Option<Date>, to: Option<Date>, tz: &TimeZone) -> bool {
     event_days(item, tz).is_some_and(|(first, last)| from.is_none_or(|f| last >= f) && to.is_none_or(|t| first <= t))
 }
 
 /// Dated before undated, earlier first, untimed before timed on the same
 /// day, then by priority (urgent first), then oldest first (ids are UUIDv7,
 /// so they sort by creation time).
-pub fn sort_tasks_by_date(tasks: &mut [Item], tz: Tz) {
+pub fn sort_tasks_by_date(tasks: &mut [Item], tz: &TimeZone) {
     tasks.sort_by_key(|t| {
         let date = task_date(t, tz);
         (date.is_none(), date, Reverse(t.priority), t.id)
@@ -65,7 +65,7 @@ pub fn sort_tasks_by_date(tasks: &mut [Item], tz: Tz) {
 }
 
 /// Urgent first, then by date.
-pub fn sort_tasks_by_priority(tasks: &mut [Item], tz: Tz) {
+pub fn sort_tasks_by_priority(tasks: &mut [Item], tz: &TimeZone) {
     tasks.sort_by_key(|t| {
         let date = task_date(t, tz);
         (Reverse(t.priority), date.is_none(), date, t.id)
@@ -73,7 +73,7 @@ pub fn sort_tasks_by_priority(tasks: &mut [Item], tz: Tz) {
 }
 
 /// By start; all-day events before timed ones on the same day.
-pub fn sort_events(events: &mut [Item], tz: Tz) {
+pub fn sort_events(events: &mut [Item], tz: &TimeZone) {
     events.sort_by_key(|e| (e.start.map(|w| local(w, tz)), e.title.to_lowercase()));
 }
 
@@ -95,9 +95,11 @@ mod tests {
     use crate::model::{Kind, Priority};
     use uuid::Uuid;
 
-    const BERLIN: Tz = chrono_tz::Europe::Berlin;
+    fn berlin() -> TimeZone {
+        TimeZone::get("Europe/Berlin").unwrap()
+    }
 
-    fn date(s: &str) -> NaiveDate {
+    fn date(s: &str) -> Date {
         s.parse().unwrap()
     }
 
@@ -121,8 +123,8 @@ mod tests {
     fn scheduled_wins_over_due() {
         let t = Item { scheduled: Some("2026-12-05".parse().unwrap()), ..task("Start report", Some("2026-12-20")) };
         let day = Some(date("2026-12-05"));
-        assert!(task_in_range(&t, day, day, BERLIN));
-        assert!(!task_in_range(&t, Some(date("2026-12-20")), None, BERLIN));
+        assert!(task_in_range(&t, day, day, &berlin()));
+        assert!(!task_in_range(&t, Some(date("2026-12-20")), None, &berlin()));
     }
 
     #[test]
@@ -130,23 +132,23 @@ mod tests {
         // 23:30 UTC on the 4th is already the 5th in Berlin.
         let t = task("Late night", Some("2026-12-04T23:30:00Z"));
         let fifth = Some(date("2026-12-05"));
-        assert!(task_in_range(&t, fifth, fifth, BERLIN));
-        assert!(!task_in_range(&t, fifth, fifth, chrono_tz::UTC));
+        assert!(task_in_range(&t, fifth, fifth, &berlin()));
+        assert!(!task_in_range(&t, fifth, fifth, &TimeZone::UTC));
     }
 
     #[test]
     fn undated_tasks_never_match_a_range() {
-        assert!(!task_in_range(&task("Someday", None), None, Some(date("2030-01-01")), BERLIN));
+        assert!(!task_in_range(&task("Someday", None), None, Some(date("2030-01-01")), &berlin()));
     }
 
     #[test]
     fn events_match_every_day_they_cover() {
         let trip = event("Trip", "2026-12-03", Some("2026-12-08"));
-        assert!(event_in_range(&trip, Some(date("2026-12-08")), Some(date("2026-12-10")), BERLIN));
-        assert!(event_in_range(&trip, Some(date("2026-12-01")), Some(date("2026-12-03")), BERLIN));
-        assert!(!event_in_range(&trip, Some(date("2026-12-09")), None, BERLIN));
+        assert!(event_in_range(&trip, Some(date("2026-12-08")), Some(date("2026-12-10")), &berlin()));
+        assert!(event_in_range(&trip, Some(date("2026-12-01")), Some(date("2026-12-03")), &berlin()));
+        assert!(!event_in_range(&trip, Some(date("2026-12-09")), None, &berlin()));
         let backwards = event("Typo", "2026-12-05", Some("2026-12-01"));
-        assert_eq!(event_days(&backwards, BERLIN), Some((date("2026-12-05"), date("2026-12-05"))));
+        assert_eq!(event_days(&backwards, &berlin()), Some((date("2026-12-05"), date("2026-12-05"))));
     }
 
     #[test]
@@ -158,16 +160,16 @@ mod tests {
         let earlier = task("Earlier", Some("2026-12-04"));
         let undated = task("Undated", None);
         let mut tasks = vec![undated, timed, plain, low, urgent, earlier];
-        sort_tasks_by_date(&mut tasks, BERLIN);
+        sort_tasks_by_date(&mut tasks, &berlin());
         assert_eq!(titles(&tasks), ["Earlier", "Urgent", "Low", "Plain", "At 9", "Undated"]);
-        sort_tasks_by_priority(&mut tasks, BERLIN);
+        sort_tasks_by_priority(&mut tasks, &berlin());
         assert_eq!(titles(&tasks)[..2], ["Urgent", "Low"]);
     }
 
     #[test]
     fn events_sort_all_day_first() {
         let mut events = vec![event("Standup", "2026-12-05T09:00", None), event("Holiday", "2026-12-05", None)];
-        sort_events(&mut events, BERLIN);
+        sort_events(&mut events, &berlin());
         assert_eq!(titles(&events), ["Holiday", "Standup"]);
     }
 }

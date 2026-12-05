@@ -38,7 +38,7 @@ async fn setup(pool: PgPool) -> Setup {
 }
 
 fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }
 
 /// A clock value `offset_ms` from now, made on `node`. Items created in a

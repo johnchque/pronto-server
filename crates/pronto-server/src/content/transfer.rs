@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -77,7 +77,7 @@ pub async fn import(content: &Content, vault: &Path, space_id: Uuid) -> anyhow::
     for f in &scanned.files {
         report.warnings.extend(f.warnings.iter().map(|w| (f.path.clone(), format!("{w}; kept in `extra`"))));
         let project_id = f.project_dir.as_deref().and_then(|d| project_ids.get(d)).copied();
-        let updated_at = times.get(&f.path).map_or_else(Utc::now, |t| t.modified);
+        let updated_at = times.get(&f.path).map_or_else(Timestamp::now, |t| t.modified);
         let mut notes = Vec::new();
         let item = match to_item(f, id_of(f), project_id, space_id, updated_at, &task_ids, &mut notes) {
             Ok(item) => item,
@@ -103,7 +103,7 @@ pub async fn import(content: &Content, vault: &Path, space_id: Uuid) -> anyhow::
 
 struct FileTimes {
     created: SystemTime,
-    modified: DateTime<Utc>,
+    modified: Timestamp,
 }
 
 fn read_vault(vault: &Path) -> io::Result<(ScanReport, HashMap<PathBuf, FileTimes>)> {
@@ -118,7 +118,7 @@ fn read_vault(vault: &Path) -> io::Result<(ScanReport, HashMap<PathBuf, FileTime
             let meta = fs::metadata(vault.join(&f.path)).ok()?;
             let modified = meta.modified().ok()?;
             let created = meta.created().unwrap_or(modified);
-            Some((f.path.clone(), FileTimes { created, modified: modified.into() }))
+            Some((f.path.clone(), FileTimes { created, modified: Timestamp::try_from(modified).ok()? }))
         })
         .collect();
     Ok((report, times))
@@ -146,7 +146,7 @@ fn to_item(
     id: Uuid,
     project_id: Option<Uuid>,
     space_id: Uuid,
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
     tasks: &HashSet<Uuid>,
     notes: &mut Vec<String>,
 ) -> Result<Item, String> {

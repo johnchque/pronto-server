@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use serde_json::{Map, Value};
 use sqlx::types::Json;
 // Dynamic SQL here is built only from constants in this file; values are
@@ -56,8 +57,8 @@ pub struct Filter {
     /// Coarse date window (a day of slack each side, so time zones can be
     /// applied exactly afterwards): tasks by `scheduled`/`due`, events by the
     /// days they cover.
-    pub date_from: Option<NaiveDate>,
-    pub date_to: Option<NaiveDate>,
+    pub date_from: Option<Date>,
+    pub date_to: Option<Date>,
     /// Load bodies (they can be large; lists leave them out by default).
     pub with_body: bool,
 }
@@ -376,7 +377,8 @@ pub struct SettingsRow {
     pub timezone_clock: Option<String>,
     pub seq: i64,
     pub version: i64,
-    pub updated_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub updated_at: Timestamp,
 }
 
 /// Give `id` the next change number. Each item keeps only its latest change.
@@ -471,8 +473,8 @@ fn push_filter(q: &mut QueryBuilder<Postgres>, filter: &Filter) {
         q.push(" AND i.tag_keys @> ARRAY[").push_bind(tag.to_lowercase()).push("]");
     }
     if filter.date_from.is_some() || filter.date_to.is_some() {
-        let from = filter.date_from.and_then(|d| d.checked_sub_days(Days::new(1))).map(|d| d.to_string());
-        let to = filter.date_to.and_then(|d| d.checked_add_days(Days::new(1))).map(|d| d.to_string());
+        let from = filter.date_from.and_then(|d| d.yesterday().ok()).map(|d| d.to_string());
+        let to = filter.date_to.and_then(|d| d.tomorrow().ok()).map(|d| d.to_string());
         // Dates are stored in their written form, whose first 10 characters
         // are always the calendar date.
         let (first_day, last_day) = match filter.kind {
@@ -537,7 +539,8 @@ struct Row {
     color: Option<String>,
     sections: Option<Vec<String>>,
     created: Option<String>,
-    updated_at: DateTime<Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    updated_at: Timestamp,
     version: i64,
     extra: Json<Map<String, Value>>,
     tags: Vec<String>,
@@ -635,7 +638,7 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
     .bind(&item.color)
     .bind(sections)
     .bind(text(item.created))
-    .bind(item.updated_at)
+    .bind(jiff_sqlx::Timestamp::from(item.updated_at))
     .bind(Json(&item.extra))
     .bind(&item.tags)
     .bind(tag_keys)

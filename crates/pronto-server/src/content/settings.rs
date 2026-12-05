@@ -47,7 +47,7 @@ pub struct Settings {
     /// Changes on every write; for `If-Match`.
     pub etag: String,
     /// When they last changed; `None` if never.
-    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Option<jiff::Timestamp>,
     /// Change number of the last write (0: never written). Pulls include the
     /// settings when this is after the device's cursor.
     pub seq: i64,
@@ -103,7 +103,7 @@ impl Content {
         at: Option<&Hlc>,
     ) -> Result<SettingsOutcome> {
         if let Some(Some(tz)) = &patch.timezone
-            && tz.parse::<chrono_tz::Tz>().is_err()
+            && jiff::tz::TimeZone::get(tz).is_err()
         {
             return Err(ContentError::invalid(
                 "invalid_timezone",
@@ -127,7 +127,7 @@ impl Content {
             timezone_clock: None,
             seq: 0,
             version: 0,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         });
         // Latest edit wins; an equal clock is the same edit arriving again.
         let newer =

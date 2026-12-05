@@ -6,7 +6,7 @@
 //! All four are stored the same way (see `content::Item`); these types are
 //! only the API's view of them.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
@@ -48,7 +48,8 @@ macro_rules! resource {
             #[schema(value_type = Object)]
             pub extra: Map<String, Value>,
             pub created: Option<When>,
-            pub updated_at: DateTime<Utc>,
+            #[schema(value_type = String, format = DateTime)]
+            pub updated_at: Timestamp,
             /// Changes on every write. Send it back as `If-Match` so you never
             /// overwrite an edit you haven't seen.
             pub etag: String,

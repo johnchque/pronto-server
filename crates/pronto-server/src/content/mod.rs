@@ -17,7 +17,7 @@ pub mod store;
 pub mod sync;
 pub mod transfer;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
@@ -60,7 +60,7 @@ pub struct Item {
     /// Properties Pronto doesn't interpret (e.g. from a device's files).
     pub extra: Map<String, Value>,
     pub created: Option<When>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     /// Changes on every write. Send it back as `If-Match` to make sure you
     /// don't overwrite someone else's edit.
     pub etag: String,
@@ -95,7 +95,7 @@ impl Item {
             tags: Vec::new(),
             extra: Map::new(),
             created: Some(When::now()),
-            updated_at: Utc::now(),
+            updated_at: now(),
             etag: String::new(),
             body: Some(String::new()),
         }
@@ -111,6 +111,13 @@ pub enum Imported {
     Deleted,
     /// Skipped: this id belongs to an item in another space.
     OtherSpace,
+}
+
+/// The current time at the precision Postgres stores (microseconds), so an
+/// item returned right after a write equals the same item read back later.
+fn now() -> Timestamp {
+    let now = Timestamp::now();
+    now.round(jiff::Unit::Microsecond).unwrap_or(now)
 }
 
 /// What changed, as told to listeners (the `/sync/events` streams).
@@ -263,7 +270,7 @@ impl Content {
         if item.kind == Kind::Event && item.start.is_none() {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
         }
-        item.updated_at = Utc::now();
+        item.updated_at = now();
         let item = self.store.save(&item, &patch.fields(), at).await?;
         self.notify(Changed::Space(item.space_id));
         Ok(item)

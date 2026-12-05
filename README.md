@@ -225,3 +225,12 @@ against Postgres 18 and 19, then builds the Docker image and smoke-tests it.
 
 All code is in `crates/pronto-server` (the `pronto` binary); its modules
 are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#crates).
+
+## License
+
+Pronto is free software under the [GNU Affero General Public License,
+version 3 or later](LICENSE). You may use, run, change and share it,
+also commercially. If you offer a modified Pronto to others over a network,
+you must make your changes available to them under the same license.
+Running it for yourself (modified or not) asks nothing of you.
+

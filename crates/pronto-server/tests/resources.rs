@@ -58,6 +58,7 @@ async fn task_without_project_goes_to_inbox(pool: PgPool) {
     let got = s.get(&url("tasks", &task), &t).await;
     assert_eq!(got.body["title"], "Buy milk");
     assert_eq!(got.body["body"], "Oat milk.\n");
+    assert_eq!(got.body["updated_at"], task["updated_at"], "the same timestamp, written and read back");
     assert_eq!(titles(&s.get("/api/v1/tasks?project_id=none", &t).await.body), ["Buy milk"]);
 }
 

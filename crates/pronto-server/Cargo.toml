@@ -4,6 +4,8 @@ description = "Self-hostable sync server for tasks, events and notes."
 edition.workspace = true
 version.workspace = true
 rust-version.workspace = true
+license.workspace = true
+# Not published to crates.io: Pronto is run, not used as a library.
 publish = false
 
 [[bin]]
@@ -15,8 +17,8 @@ anyhow.workspace = true
 argon2.workspace = true
 axum.workspace = true
 base64.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
+jiff.workspace = true
+jiff-sqlx.workspace = true
 deunicode.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true

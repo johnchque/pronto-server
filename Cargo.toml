@@ -6,6 +6,7 @@ members = ["crates/*"]
 edition = "2024"
 version = "0.1.0"
 rust-version = "1.94"
+license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -16,14 +17,17 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.3"
 http-body-util = "0.1"
 sha2 = "0.10"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "chrono", "uuid", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "json"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "timeout", "request-id", "compression-gzip", "set-header", "sensitive-headers"] }
-utoipa = { version = "5", features = ["uuid", "chrono", "preserve_order", "preserve_path_order", "non_strict_integers"] }
+utoipa = { version = "5", features = ["uuid", "preserve_order", "preserve_path_order", "non_strict_integers"] }
 utoipa-axum = "0.2"
 deunicode = "1"
-chrono-tz = "0.10"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+# Dates, times and time zones. The IANA time zone database is compiled in
+# (tzdb-bundle-always): the Docker image is `FROM scratch`, with no zone files.
+jiff = { version = "1", features = ["serde", "tzdb-bundle-always"] }
+# jiff <-> Postgres `timestamptz` for sqlx (by jiff's author).
+jiff-sqlx = { version = "1", features = ["postgres"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The maintained fork of the archived serde_yaml (same API).

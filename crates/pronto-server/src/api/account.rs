@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -57,8 +57,10 @@ pub async fn change_password(
 pub struct DeviceView {
     id: uuid::Uuid,
     name: String,
-    created_at: DateTime<Utc>,
-    last_seen_at: Option<DateTime<Utc>>,
+    #[schema(value_type = String, format = DateTime)]
+    created_at: Timestamp,
+    #[schema(value_type = Option<String>, format = DateTime)]
+    last_seen_at: Option<Timestamp>,
     /// The device making this request.
     current: bool,
 }
@@ -107,7 +109,8 @@ pub struct SettingsView {
     /// filters use it when a request has no `tz`.
     pub timezone: Option<String>,
     /// When they last changed; `null` if never.
-    pub updated_at: Option<DateTime<Utc>>,
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub updated_at: Option<Timestamp>,
     /// Send back as `If-Match` so you don't overwrite a change you haven't seen.
     pub etag: String,
 }

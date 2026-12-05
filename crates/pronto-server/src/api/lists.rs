@@ -7,8 +7,8 @@ use std::sync::Arc;
 use axum::extract::State;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::NaiveDate;
-use chrono_tz::Tz;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -68,18 +68,18 @@ pub enum Include {
 
 /// The time zone for dates: `tz` if given, else the user's `timezone`
 /// setting, else UTC.
-async fn user_tz(state: &AppState, auth: &AuthUser, tz: Option<&str>) -> ApiResult<Tz> {
+async fn user_tz(state: &AppState, auth: &AuthUser, tz: Option<&str>) -> ApiResult<TimeZone> {
     match tz {
         Some(name) => parse_tz(name),
         None => {
             let setting = state.content.settings(auth.user.id).await?.timezone;
-            Ok(setting.and_then(|name| name.parse().ok()).unwrap_or(chrono_tz::UTC))
+            Ok(setting.and_then(|name| TimeZone::get(&name).ok()).unwrap_or(TimeZone::UTC))
         }
     }
 }
 
-fn parse_tz(name: &str) -> ApiResult<Tz> {
-    name.parse().map_err(|_| {
+fn parse_tz(name: &str) -> ApiResult<TimeZone> {
+    TimeZone::get(name).map_err(|_| {
         ApiError::bad_request("invalid_timezone", format!("Unknown time zone {name:?}; use a name like Europe/Berlin."))
     })
 }
@@ -193,10 +193,12 @@ pub struct TaskQuery {
     tag: Option<String>,
     /// Only tasks dated on or after this day. A task's date is `scheduled`,
     /// else `due`; undated tasks are left out when a date bound is set.
-    date_from: Option<NaiveDate>,
+    #[param(value_type = Option<String>, format = Date)]
+    date_from: Option<Date>,
     /// Only tasks dated on or before this day. Today and overdue:
     /// `status=todo&date_to=<today>`.
-    date_to: Option<NaiveDate>,
+    #[param(value_type = Option<String>, format = Date)]
+    date_to: Option<Date>,
     /// Time zone for dates and sorting (IANA name); default: your
     /// `timezone` setting, else UTC.
     tz: Option<String>,
@@ -238,11 +240,11 @@ pub async fn list_tasks(
     };
     let mut items = state.content.list(&filter).await?;
     if q.date_from.is_some() || q.date_to.is_some() {
-        items.retain(|t| dates::task_in_range(t, q.date_from, q.date_to, tz));
+        items.retain(|t| dates::task_in_range(t, q.date_from, q.date_to, &tz));
     }
     match q.sort.unwrap_or_default() {
-        TaskSort::Date => dates::sort_tasks_by_date(&mut items, tz),
-        TaskSort::Priority => dates::sort_tasks_by_priority(&mut items, tz),
+        TaskSort::Date => dates::sort_tasks_by_date(&mut items, &tz),
+        TaskSort::Priority => dates::sort_tasks_by_priority(&mut items, &tz),
         TaskSort::Created => dates::sort_by_created(&mut items),
         TaskSort::Title => dates::sort_by_title(&mut items),
     }
@@ -259,9 +261,11 @@ pub struct EventQuery {
     section: Option<String>,
     tag: Option<String>,
     /// Only events still going on or after this day.
-    from: Option<NaiveDate>,
+    #[param(value_type = Option<String>, format = Date)]
+    from: Option<Date>,
     /// Only events starting on or before this day.
-    to: Option<NaiveDate>,
+    #[param(value_type = Option<String>, format = Date)]
+    to: Option<Date>,
     /// Time zone for dates and sorting (IANA name); default: your
     /// `timezone` setting, else UTC.
     tz: Option<String>,
@@ -299,9 +303,9 @@ pub async fn list_events(
     };
     let mut items = state.content.list(&filter).await?;
     if q.from.is_some() || q.to.is_some() {
-        items.retain(|e| dates::event_in_range(e, q.from, q.to, tz));
+        items.retain(|e| dates::event_in_range(e, q.from, q.to, &tz));
     }
-    dates::sort_events(&mut items, tz);
+    dates::sort_events(&mut items, &tz);
     Ok(Json(paginate(build_all(items), q.limit, q.cursor.as_deref())?))
 }
 

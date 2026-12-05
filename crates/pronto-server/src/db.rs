@@ -35,3 +35,26 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
          Pronto, its schema may have changed: drop and recreate the database (your vault is not affected)",
     )
 }
+
+/// A nullable `timestamptz`, for `#[sqlx(try_from = "OptionalTimestamp")]` on
+/// an `Option<jiff::Timestamp>` field. (`jiff-sqlx` wraps non-null values;
+/// sqlx can't convert `Option<wrapper>` to `Option<jiff::Timestamp>` itself.)
+pub struct OptionalTimestamp(Option<jiff_sqlx::Timestamp>);
+
+impl sqlx::Type<sqlx::Postgres> for OptionalTimestamp {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        <jiff_sqlx::Timestamp as sqlx::Type<sqlx::Postgres>>::type_info()
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for OptionalTimestamp {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        Ok(Self(<Option<jiff_sqlx::Timestamp> as sqlx::Decode<sqlx::Postgres>>::decode(value)?))
+    }
+}
+
+impl From<OptionalTimestamp> for Option<jiff::Timestamp> {
+    fn from(t: OptionalTimestamp) -> Self {
+        t.0.map(jiff_sqlx::Timestamp::to_jiff)
+    }
+}
