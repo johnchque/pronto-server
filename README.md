@@ -128,6 +128,39 @@ curl -X POST localhost:8080/api/v1/tasks -H "Authorization: Bearer pronto_…" \
   -d '{"title": "Book flights", "due": "2027-02-01"}'
 ```
 
+## Import and export Markdown
+
+Your data is never locked in. `pronto export` writes everything (or one
+user's spaces) as a folder of Markdown files in the
+[vault format](docs/VAULT_FORMAT.md), ready for Obsidian or a backup;
+`pronto import` loads such a folder into a user's personal space.
+
+```sh
+pronto export ./backup/2026-12-05                 # all spaces; the folder must be new or empty
+pronto export ./mine --user john                  # one user's spaces
+pronto import ./my-vault --user john              # the account must exist (sign up first)
+```
+
+With Docker Compose (the container runs as an unprivileged user, so give it
+yours when it writes to your disk):
+
+```sh
+docker compose run --rm -v ./my-vault:/vault:ro pronto import /vault --user john
+docker compose run --rm --user "$(id -u):$(id -g)" -v ./backup:/backup pronto export /backup/2026-12-05
+```
+
+- Import only reads the files. Ids in the files are kept; files without one
+  (and copies sharing one) get an id derived from their path, so importing
+  the same folder again updates those items instead of duplicating them.
+- Each top-level folder of the vault is read as a space; until shared spaces
+  exist (M7) they all go into the user's personal space.
+- Files that can't be imported (broken YAML, an event without `start`, an id
+  that was deleted or belongs to someone else) are listed and skipped.
+  Properties that don't apply to an item's kind are kept in `extra`.
+- Export puts projects in folders (`_project.md` holds the project), other
+  items in their project's folder or in `Inbox/`. Exporting the same data
+  twice gives the same files.
+
 ## Try it in a browser
 
 [examples/showcase](examples/showcase) is a small web page that uses the API

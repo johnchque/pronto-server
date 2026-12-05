@@ -87,7 +87,7 @@ Bring the insurance card.
 
 | Property    | Applies to      | Value                                                     |
 |-------------|-----------------|-----------------------------------------------------------|
-| `id`        | all             | UUID (v7 when created by Pronto). Missing → assigned by the app (or `pronto import`) and written back. |
+| `id`        | all             | UUID (v7 when created by Pronto). Missing → an app assigns one and writes it back; `pronto import` (which never writes) derives one from the file's path instead. |
 | `type`      | all             | `project` · `task` · `event` · `note`. Missing → `note`.  |
 | `title`     | all             | Always for projects; otherwise only when the file name can't hold the title. |
 | `status`    | task            | `todo` (default) · `done` · `cancelled`                   |

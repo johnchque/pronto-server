@@ -14,6 +14,7 @@ pub mod hlc;
 pub mod index;
 pub mod patch;
 pub mod sync;
+pub mod transfer;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
@@ -98,6 +99,17 @@ impl Item {
             body: Some(String::new()),
         }
     }
+}
+
+/// What [`Content::import_item`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Imported {
+    Created,
+    Updated,
+    /// Skipped: this id was deleted, and deleted ids aren't recreated.
+    Deleted,
+    /// Skipped: this id belongs to an item in another space.
+    OtherSpace,
 }
 
 #[derive(Debug)]
@@ -267,6 +279,28 @@ impl Content {
         self.index.delete(&doomed).await?;
         self.notify(item.space_id);
         Ok(())
+    }
+
+    /// Store `item` as it is (an import): overwrite the row if this id is
+    /// already in the same space. Not for ids that were deleted or that belong
+    /// to another space. Stamps every field with the server clock.
+    pub async fn import_item(&self, item: &Item) -> Result<Imported> {
+        let _guard = self.write_lock.lock().await;
+        if self.index.is_deleted(item.id).await? {
+            return Ok(Imported::Deleted);
+        }
+        let existing = self.index.get(item.id, false).await?;
+        if existing.as_ref().is_some_and(|e| e.space_id != item.space_id) {
+            return Ok(Imported::OtherSpace);
+        }
+        self.index.save(item, FIELDS, &self.clock.now()).await?;
+        self.notify(item.space_id);
+        Ok(if existing.is_some() { Imported::Updated } else { Imported::Created })
+    }
+
+    /// Every item in `space_id`, with bodies.
+    pub async fn all_in(&self, space_id: Uuid) -> Result<Vec<Item>> {
+        Ok(self.index.list(&Filter { spaces: vec![space_id], with_body: true, ..Filter::default() }).await?)
     }
 
     /// Clear delete markers older than `days`; devices whose cursor is older

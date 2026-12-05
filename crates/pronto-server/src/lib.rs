@@ -16,11 +16,18 @@ use tracing::{info, warn};
 
 use config::Config;
 
+pub use content::transfer::{ExportReport, ImportReport};
+
 pub struct AppState {
     pub config: Config,
     pub db: PgPool,
     pub content: content::Content,
     pub login_limiter: auth::LoginLimiter,
+}
+
+/// Connect to the database (for the `import`/`export` commands).
+pub async fn connect(config: &Config) -> anyhow::Result<PgPool> {
+    db::connect(config).await
 }
 
 /// Connect to the database and return the app.
@@ -58,5 +65,64 @@ async fn purge_markers_daily(state: Weak<AppState>) {
         every_day.tick().await;
         let Some(state) = state.upgrade() else { return };
         purge_markers(&state).await;
+    }
+}
+
+/// `pronto import` / `pronto export`: Markdown vaults in and out.
+pub mod transfer {
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    use anyhow::Context;
+    use sqlx::PgPool;
+
+    use crate::{ExportReport, ImportReport, accounts, content, db};
+
+    /// Import the vault at `vault` into `username`'s personal space. Files are
+    /// only read. Importing the same vault again updates instead of
+    /// duplicating.
+    pub async fn import(pool: &PgPool, vault: &Path, username: &str) -> anyhow::Result<ImportReport> {
+        db::migrate(pool).await?;
+        let user = accounts::find_user_by_username(pool, username)
+            .await?
+            .with_context(|| format!("no user named {username:?}; sign up first"))?;
+        let space = accounts::list_spaces(pool, user.id)
+            .await?
+            .into_iter()
+            .find(|s| s.personal)
+            .with_context(|| format!("{username} has no personal space"))?;
+        let content = content::Content::open(pool.clone()).await?;
+        content::transfer::import(&content, vault, space.id).await
+    }
+
+    /// Export every space (or `username`'s) as a vault in `dir`, which must not
+    /// exist yet or be empty. A personal space's folder is its owner's
+    /// username; a shared space's is a slug of its name.
+    pub async fn export(pool: &PgPool, dir: &Path, username: Option<&str>) -> anyhow::Result<ExportReport> {
+        db::migrate(pool).await?;
+        let user = match username {
+            None => None,
+            Some(name) => Some(
+                accounts::find_user_by_username(pool, name)
+                    .await?
+                    .with_context(|| format!("no user named {name:?}"))?
+                    .id,
+            ),
+        };
+        let mut taken = HashSet::new();
+        let spaces = accounts::spaces_for_export(pool, user)
+            .await?
+            .into_iter()
+            .map(|s| {
+                let base = s.owner.unwrap_or_else(|| pronto_vault::title::slug(&s.name));
+                let folder = (1..)
+                    .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+                    .find(|f| taken.insert(f.to_lowercase()))
+                    .expect("a free name");
+                (folder, s.id)
+            })
+            .collect();
+        let content = content::Content::open(pool.clone()).await?;
+        content::transfer::export(&content, dir, spaces).await
     }
 }

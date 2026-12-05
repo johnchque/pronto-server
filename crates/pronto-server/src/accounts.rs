@@ -222,3 +222,25 @@ pub async fn list_spaces(db: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<SpaceAc
     .fetch_all(db)
     .await
 }
+
+/// A space as an export sees it.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SpaceInfo {
+    pub id: Uuid,
+    pub name: String,
+    /// For a personal space: its owner's username.
+    pub owner: Option<String>,
+}
+
+/// Every space (`user` = None), or the spaces `user` is a member of.
+pub async fn spaces_for_export(db: &PgPool, user: Option<Uuid>) -> sqlx::Result<Vec<SpaceInfo>> {
+    sqlx::query_as(
+        "SELECT s.id, s.name, u.username AS owner
+         FROM spaces s LEFT JOIN users u ON u.id = s.personal_of
+         WHERE $1::uuid IS NULL OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = s.id AND m.user_id = $1)
+         ORDER BY u.username NULLS LAST, s.name, s.id",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await
+}

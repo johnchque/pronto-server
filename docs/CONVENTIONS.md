@@ -9,7 +9,10 @@ in the same commit.
 
 1. **The database is the source of truth; files live on the devices.** The
    server never writes content files. Devices keep their own copies and
-   sync; `pronto export` turns the database into a vault at any time.
+   sync; `pronto export` turns the database into a vault at any time. The
+   import/export code (`content/transfer.rs`) is the only server code that
+   touches content files: import only reads, export only writes into a new
+   or empty folder.
 2. **The server never shapes screens.** No endpoints like `/today` or
    `/project-page`. Expose resources with filters; apps build screens from
    lists. Rules every app must agree on (which day a task falls on in a time

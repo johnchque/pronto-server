@@ -301,8 +301,7 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 - **Sharing spaces** with other users (M7): a pull answers `reset: true`
   when your spaces change.
-- **User settings** (`theme`, `timezone`) and `pronto import`/`export`
-  (M6.5 phases 3–4).
+- **User settings** (`theme`, `timezone`): M6.5 phase 4.
 - **Recurring items** (`repeat`) show only their stored date (M9).
 - **Reminders, attachments** (M9).
 
