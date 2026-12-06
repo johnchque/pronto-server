@@ -451,12 +451,13 @@ async fn deletes_reach_devices_and_old_markers_are_cleared(pool: PgPool) {
 
     // A device away longer than the marker retention may have missed the
     // delete, so it does a full sync instead.
-    sqlx::query("UPDATE changes SET changed_at = now() - interval '181 days' WHERE deleted")
+    sqlx::query("UPDATE changes SET changed_at = now() - interval '181 days' WHERE state = 'deleted'")
         .execute(&s.pool)
         .await
         .unwrap();
     let s = s.restart().await; // clearing runs on start, then daily
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM changes WHERE deleted").fetch_one(&s.pool).await.unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM changes WHERE state = 'deleted'").fetch_one(&s.pool).await.unwrap();
     assert_eq!(left, 0, "markers cleared");
     let stale = pull(&s, &phone, Some(&cursor)).await;
     assert_eq!(stale["reset"], true);

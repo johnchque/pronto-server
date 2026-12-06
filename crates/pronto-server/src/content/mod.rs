@@ -127,6 +127,8 @@ pub enum Changed {
     Space(Uuid),
     /// This user's settings.
     Settings(Uuid),
+    /// This user's spaces (joined, left, role changed, space deleted).
+    Spaces(Uuid),
 }
 
 #[derive(Debug)]
@@ -252,6 +254,23 @@ impl Content {
         if let Some(title) = &patch.title {
             item.title = clean_title(title)?;
         }
+        // Moving to another space: the item takes everything under it along,
+        // but something inside a project (or under a parent task) can only
+        // move with it, unless this same change takes it out.
+        let from_space = item.space_id;
+        let space = patch.space_id.unwrap_or(from_space);
+        if space != from_space {
+            let stays_in_project = item.project_id.is_some() && patch.project_id.is_none();
+            let stays_under_parent = item.parent_id.is_some() && patch.parent_id.is_none();
+            if stays_in_project || stays_under_parent {
+                return Err(ContentError::invalid(
+                    "move_with_parent",
+                    "This item is inside a project or under a task: move that instead, or take the item out \
+                     of it in the same change (`project_id`/`parent_id`: null).",
+                ));
+            }
+            item.space_id = space;
+        }
         if let Some(target) = patch.project_id {
             if let Some(project_id) = target {
                 self.project_in(project_id, item.space_id).await?;
@@ -271,6 +290,11 @@ impl Content {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
         }
         item.updated_at = now();
+        if space != from_space {
+            let moving = self.store.descendants(id).await?;
+            self.store.move_to_space(&moving, space).await?;
+            self.notify(Changed::Space(from_space));
+        }
         let item = self.store.save(&item, &patch.fields(), at).await?;
         self.notify(Changed::Space(item.space_id));
         Ok(item)
@@ -317,6 +341,21 @@ impl Content {
     /// Every item in `space_id`, with bodies.
     pub async fn all_in(&self, space_id: Uuid) -> Result<Vec<Item>> {
         Ok(self.store.list(&Filter { spaces: vec![space_id], with_body: true, ..Filter::default() }).await?)
+    }
+
+    /// Delete everything in `space` (before the space itself is deleted), so
+    /// devices get delete markers.
+    pub async fn delete_space_contents(&self, space: Uuid) -> Result<()> {
+        let _guard = self.write_lock.lock().await;
+        let ids = self.store.ids_in(space).await?;
+        self.store.delete(&ids).await?;
+        self.notify(Changed::Space(space));
+        Ok(())
+    }
+
+    /// Tell `user`'s devices their spaces changed (they pull, and resync).
+    pub fn spaces_changed(&self, user: Uuid) {
+        self.notify(Changed::Spaces(user));
     }
 
     /// Clear delete markers older than `days`; devices whose cursor is older

@@ -46,10 +46,25 @@ runs, because filtering, search and merging need it.
 A **space** is a group of items with its own members, and the unit of access
 control.
 
-- Each user gets a personal space on signup.
-- A shared space has several members (e.g. you and your partner), all of whom
-  can read and edit everything in it.
-- "Share this project" = move the project into a shared space (M7).
+- Each user gets a **personal space** on signup. It's always private: nobody
+  else can be added to it.
+- A **shared space** (e.g. "Home") is created by anyone and has members with
+  a role:
+  - `owner`: everything, plus adding and removing members, roles, renaming
+    and deleting the space (a space always keeps an owner);
+  - `editor`: create, edit and delete items;
+  - `contributor`: create and edit, but not delete, nor move things out
+    (which would remove them for everyone else).
+- Members are added by username (the account must exist; with closed signup
+  the admin creates it).
+- **Sharing a project = moving it into a shared space**, with everything in
+  it (`PATCH` with `space_id`). Something inside a project or under a task
+  moves with it, unless the same change takes it out.
+- Moving between spaces leaves two change-log entries: `moved` for the old
+  space, then `present` for the new one. Devices that only see the old space
+  remove the item; devices that see both keep it. Joining or leaving a space
+  changes the user's set of spaces, so their next pull is a full one.
+- Deleting a shared space deletes everything in it (with delete markers).
 
 Per-project permissions inside a space are deliberately out of scope: spaces
 cover "share some projects with my partner" with one simple rule.
@@ -146,17 +161,15 @@ with `CHECK` constraints and partial indexes per kind), because they share
 most fields and are queried together (search, project contents, the sync
 log). The API and the storage are shaped independently.
 
-## Schemas before 1.0
+## Schema changes
 
-Until version 1.0 is tagged, database schemas change without migrations:
+Every schema change ships as a new, numbered migration in `migrations/`,
+applied on start, so a deployed database upgrades in place with its data.
+(Before M7 the first file was edited in place; since there's a deployed
+server with real data, that's no longer done.)
 
-- The database has a single setup file (`migrations/0001_init.sql`) that is
-  edited in place. If it changes, the server refuses to start with a message
-  to drop and recreate the database (`pronto export` first keeps the data).
-- A recreated or restored database has a new sync *epoch*, so devices do one
-  full sync.
-
-From 1.0 on, every schema change ships as a new, numbered migration.
+A recreated or restored database has a new sync *epoch*, so devices do one
+full sync.
 
 ## Auth
 
@@ -226,7 +239,7 @@ Each milestone ends with something usable and tested.
 
 | # | Milestone | Done when |
 |---|-----------|-----------|
-| M7 | Sharing: shared spaces, invites, move a project between spaces | Your partner edits a shared project |
+| M7 | ✅ Sharing: shared spaces, members by username with roles (owner, editor, contributor), moving projects between spaces | Your partner edits a shared project |
 | M8 | Recurring tasks: one server rule for the next date and for what completing a recurring task does, so every app agrees | A weekly task comes back for next week when completed |
 | M9 | Reminders: stored on items (e.g. "15 minutes before"); each app schedules its own local notifications. No server push for now | A reminder set on the phone rings on the Mac too |
 | M10 | Attachments. Needs a storage decision first: Postgres (simple, small files) or EU object storage (photos, PDFs) | A photo on a task syncs to every device |

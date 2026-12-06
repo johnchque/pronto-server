@@ -209,13 +209,13 @@ impl Content {
     /// state (including body) of every item that still exists.
     pub async fn changes_since(&self, after: i64, spaces: &[Uuid], limit: u32) -> Result<Vec<(Change, Option<Item>)>> {
         let changes = self.store.changes_since(after, spaces, limit).await?;
-        let live: Vec<Uuid> = changes.iter().filter(|c| !c.deleted).map(|c| c.item_id).collect();
+        let live: Vec<Uuid> = changes.iter().filter(|c| !c.removed).map(|c| c.item_id).collect();
         let mut items: std::collections::HashMap<Uuid, Item> =
             self.store.get_many(&live).await?.into_iter().map(|i| (i.id, i)).collect();
         Ok(changes
             .into_iter()
             .map(|change| {
-                let item = if change.deleted { None } else { items.remove(&change.item_id) };
+                let item = if change.removed { None } else { items.remove(&change.item_id) };
                 (change, item)
             })
             .collect())

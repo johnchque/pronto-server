@@ -91,7 +91,9 @@ async fn update_one<R: Resource>(
     headers: &HeaderMap,
     patch: ItemPatch,
 ) -> ApiResult<Response> {
-    accessible::<R>(state, auth, id, false).await?;
+    let current = accessible::<R>(state, auth, id, false).await?;
+    let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
+    check_move(&spaces, &current, &patch)?;
     let if_match = etag_header(headers, header::IF_MATCH);
     let item = state.content.update(id, patch, if_match.as_deref()).await?;
     Ok(respond::<R>(StatusCode::OK, item))
@@ -103,9 +105,34 @@ async fn delete_one<R: Resource>(
     id: Uuid,
     headers: &HeaderMap,
 ) -> ApiResult<StatusCode> {
-    accessible::<R>(state, auth, id, false).await?;
+    let item = accessible::<R>(state, auth, id, false).await?;
+    let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
+    check_delete(&spaces, item.space_id)?;
     state.content.delete(id, etag_header(headers, header::IF_MATCH).as_deref()).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Your role must allow deleting in `space` (contributors can't).
+pub(super) fn check_delete(spaces: &[SpaceAccess], space: Uuid) -> ApiResult<()> {
+    match spaces.iter().find(|s| s.id == space) {
+        Some(s) if s.role.can_delete() => Ok(()),
+        Some(_) => Err(ApiError::forbidden(
+            "delete_not_allowed",
+            "Your role in this space lets you create and edit, not delete or move things out.",
+        )),
+        None => Err(ApiError::not_found()),
+    }
+}
+
+/// A change that moves `item` to another space: the target must be one of
+/// your spaces (404 otherwise, like anything you can't see), and moving out
+/// of the current space needs a role that can delete there.
+pub(super) fn check_move(spaces: &[SpaceAccess], item: &Item, patch: &ItemPatch) -> ApiResult<()> {
+    let Some(target) = patch.space_id.filter(|t| *t != item.space_id) else { return Ok(()) };
+    if !spaces.iter().any(|s| s.id == target) {
+        return Err(ApiError::not_found());
+    }
+    check_delete(spaces, item.space_id)
 }
 
 /// The four documented member endpoints of one resource, as thin wrappers

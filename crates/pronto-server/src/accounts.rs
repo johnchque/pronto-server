@@ -1,7 +1,7 @@
 //! Account queries: users, devices, spaces.
 
 use jiff::{SignedDuration, Timestamp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -32,12 +32,66 @@ pub struct Device {
     pub last_seen_at: Option<Timestamp>,
 }
 
+/// What a member may do in a space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Everything, plus managing members and the space itself.
+    Owner,
+    /// Create, edit and delete items.
+    Editor,
+    /// Create and edit items; not delete them, nor move them out of the space.
+    Contributor,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Editor => "editor",
+            Role::Contributor => "contributor",
+        }
+    }
+
+    /// Delete items, or move them out of the space (which removes them for
+    /// everyone else in it).
+    pub fn can_delete(self) -> bool {
+        self != Role::Contributor
+    }
+}
+
+impl TryFrom<String> for Role {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "owner" => Ok(Role::Owner),
+            "editor" => Ok(Role::Editor),
+            "contributor" => Ok(Role::Contributor),
+            _ => Err(format!("unknown role {s:?}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct SpaceAccess {
     pub id: Uuid,
     pub name: String,
-    pub role: String,
+    /// Your role in this space.
+    #[sqlx(try_from = "String")]
+    pub role: Role,
+    /// Your personal space: always private, only you are in it.
     pub personal: bool,
+}
+
+/// Someone in a space.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
+pub struct Member {
+    pub user_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    #[sqlx(try_from = "String")]
+    pub role: Role,
 }
 
 pub struct NewUser {
@@ -227,6 +281,117 @@ pub async fn list_spaces(db: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<SpaceAc
     .bind(user_id)
     .fetch_all(db)
     .await
+}
+
+/// Create a shared space; `owner` is its first member.
+pub async fn create_space(db: &PgPool, owner: Uuid, name: &str) -> sqlx::Result<SpaceAccess> {
+    let id = Uuid::now_v7();
+    let mut tx = db.begin().await?;
+    sqlx::query("INSERT INTO spaces (id, name, created_at) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(name)
+        .bind(jiff_sqlx::Timestamp::from(Timestamp::now()))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'owner')")
+        .bind(id)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(SpaceAccess { id, name: name.to_owned(), role: Role::Owner, personal: false })
+}
+
+pub async fn rename_space(db: &PgPool, space: Uuid, name: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE spaces SET name = $1 WHERE id = $2").bind(name).bind(space).execute(db).await?;
+    Ok(())
+}
+
+/// Delete a space and its memberships (its items must be deleted first, so
+/// they leave delete markers for sync).
+pub async fn delete_space(db: &PgPool, space: Uuid) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM spaces WHERE id = $1").bind(space).execute(db).await?;
+    Ok(())
+}
+
+pub async fn members(db: &PgPool, space: Uuid) -> sqlx::Result<Vec<Member>> {
+    sqlx::query_as(
+        "SELECT u.id AS user_id, u.username, u.display_name, m.role
+         FROM space_members m JOIN users u ON u.id = m.user_id
+         WHERE m.space_id = $1
+         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, u.username",
+    )
+    .bind(space)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Debug)]
+pub enum MembershipError {
+    UnknownUser,
+    AlreadyMember,
+    NotMember,
+    /// The change would leave the space without an owner.
+    LastOwner,
+    Other(sqlx::Error),
+}
+
+impl From<sqlx::Error> for MembershipError {
+    fn from(e: sqlx::Error) -> Self {
+        MembershipError::Other(e)
+    }
+}
+
+/// Add the user called `username` to `space`.
+pub async fn add_member(db: &PgPool, space: Uuid, username: &str, role: Role) -> Result<Member, MembershipError> {
+    let user = find_user_by_username(db, username).await?.ok_or(MembershipError::UnknownUser)?;
+    let inserted =
+        sqlx::query("INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+            .bind(space)
+            .bind(user.id)
+            .bind(role.as_str())
+            .execute(db)
+            .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(MembershipError::AlreadyMember);
+    }
+    Ok(Member { user_id: user.id, username: user.username, display_name: user.display_name, role })
+}
+
+/// Change a member's role, or remove them (`role` = None). A space always
+/// keeps at least one owner. The owner count is checked with the members'
+/// rows locked, so two owners can't demote each other at the same time.
+pub async fn set_member(db: &PgPool, space: Uuid, user: Uuid, role: Option<Role>) -> Result<(), MembershipError> {
+    let mut tx = db.begin().await?;
+    let roles: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT user_id, role FROM space_members WHERE space_id = $1 FOR UPDATE")
+            .bind(space)
+            .fetch_all(&mut *tx)
+            .await?;
+    let current = roles.iter().find(|(id, _)| *id == user).ok_or(MembershipError::NotMember)?;
+    let owners = roles.iter().filter(|(_, r)| r == "owner").count();
+    if current.1 == "owner" && role != Some(Role::Owner) && owners == 1 {
+        return Err(MembershipError::LastOwner);
+    }
+    match role {
+        Some(role) => {
+            sqlx::query("UPDATE space_members SET role = $1 WHERE space_id = $2 AND user_id = $3")
+                .bind(role.as_str())
+                .bind(space)
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM space_members WHERE space_id = $1 AND user_id = $2")
+                .bind(space)
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// A space as an export sees it.

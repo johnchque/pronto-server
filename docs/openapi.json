@@ -4,7 +4,8 @@
     "title": "Pronto API",
     "description": "Self-hostable server for tasks, events and notes, synced across devices. How to build an app on it: docs/CLIENT_GUIDE.md.\n\nAuthenticate with `Authorization: Bearer <token>` (from signup or login). Errors are always `{\"error\": {\"code\", \"message\"}}`; branch on `code`.",
     "license": {
-      "name": ""
+      "name": "AGPL-3.0-or-later",
+      "identifier": "AGPL-3.0-or-later"
     },
     "version": "0.1.0"
   },
@@ -605,6 +606,545 @@
           },
           "409": {
             "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces": {
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "`POST /api/v1/spaces`: create a shared space; you're its owner.",
+        "operationId": "createSpace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSpace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{id}": {
+      "get": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "`GET /api/v1/spaces/{id}`: a space and its members.",
+        "operationId": "getSpace",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "`DELETE /api/v1/spaces/{id}`: delete a shared space with everything in it\n(owners). Every member's devices remove it on their next sync.",
+        "operationId": "deleteSpace",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted, with everything in it"
+          },
+          "400": {
+            "description": "`personal_space`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`owner_only`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "`PATCH /api/v1/spaces/{id}`: rename (owners).",
+        "operationId": "updateSpace",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSpace"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`owner_only`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{id}/members": {
+      "post": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "`POST /api/v1/spaces/{id}/members`: add someone by username (owners).",
+        "operationId": "addMember",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Member"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`unknown_user`, `personal_space`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`owner_only`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`already_member`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/spaces/{id}/members/{user_id}": {
+      "delete": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "`DELETE /api/v1/spaces/{id}/members/{user_id}`: remove someone (owners),\nor leave (your own id). Their devices drop the space on their next sync.",
+        "operationId": "removeMember",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed (or left)"
+          },
+          "400": {
+            "description": "`personal_space`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`owner_only`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`last_owner`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "spaces"
+        ],
+        "summary": "`PATCH /api/v1/spaces/{id}/members/{user_id}`: change someone's role\n(owners). A space always keeps an owner.",
+        "operationId": "updateMember",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Role changed"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`owner_only`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`last_owner`",
             "content": {
               "application/json": {
                 "schema": {
@@ -2684,7 +3224,7 @@
         "tags": [
           "sync"
         ],
-        "summary": "A stream of Server-Sent Events (`text/event-stream`). Every event is named\n`changes` and means \"pull now\"; its `data` is a `SyncEvent` JSON object:\n`{\"space_id\": \"…\"}` when something changed in one of your spaces,\n`{\"settings\": true}` when your settings changed, or `{}` when the server\ncan't tell what (it fell behind). Keep-alive comments (`:`) come every few\nseconds; ignore them.\nKeep-alive comments are sent every few seconds.",
+        "summary": "A stream of Server-Sent Events (`text/event-stream`). Every event is named\n`changes` and means \"pull now\"; its `data` is a `SyncEvent` JSON object:\n`{\"space_id\": \"…\"}` when something changed in one of your spaces,\n`{\"settings\": true}` when your settings changed, `{\"spaces\": true}` when\nyour spaces changed (the next pull is a full sync), or `{}` when the server\ncan't tell what (it fell behind). Keep-alive comments (`:`) come every few\nseconds; ignore them.\nKeep-alive comments are sent every few seconds.",
         "operationId": "syncEvents",
         "responses": {
           "200": {
@@ -2718,6 +3258,23 @@
   },
   "components": {
     "schemas": {
+      "AddMember": {
+        "type": "object",
+        "required": [
+          "username",
+          "role"
+        ],
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "The account to add (it must exist)."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
+      },
       "AnyItem": {
         "oneOf": [
           {
@@ -3046,6 +3603,19 @@
               "null"
             ],
             "description": "Your own properties."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateSpace": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "E.g. \"Home\". 1–100 characters."
           }
         },
         "additionalProperties": false
@@ -3432,6 +4002,14 @@
               "null"
             ]
           },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Move it, with everything under it, to another of your spaces.\nNeeds a role that can delete in its current space (moving out\nremoves it for the others there). Something inside a project or\nunder a task moves with it, unless this change also sets\n`project_id`/`parent_id` to null."
+          },
           "body": {
             "type": [
               "string",
@@ -3563,6 +4141,31 @@
               "$ref": "#/components/schemas/SpaceAccess"
             },
             "description": "Spaces this user can access; their personal space comes first."
+          }
+        }
+      },
+      "Member": {
+        "type": "object",
+        "description": "Someone in a space.",
+        "required": [
+          "user_id",
+          "username",
+          "display_name",
+          "role"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
           }
         }
       },
@@ -3710,6 +4313,14 @@
               "string",
               "null"
             ]
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Move it, with everything under it, to another of your spaces.\nNeeds a role that can delete in its current space (moving out\nremoves it for the others there). Something inside a project or\nunder a task moves with it, unless this change also sets\n`project_id`/`parent_id` to null."
           },
           "body": {
             "type": [
@@ -4345,6 +4956,14 @@
               "null"
             ]
           },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Move it, with everything under it, to another of your spaces.\nNeeds a role that can delete in its current space (moving out\nremoves it for the others there). Something inside a project or\nunder a task moves with it, unless this change also sets\n`project_id`/`parent_id` to null."
+          },
           "body": {
             "type": [
               "string",
@@ -4424,7 +5043,7 @@
             "items": {
               "$ref": "#/components/schemas/Deleted"
             },
-            "description": "Items deleted since your cursor."
+            "description": "Items deleted since your cursor, or moved out of your spaces. Never\nlists an item that is also in `changed`."
           },
           "cursor": {
             "type": "string",
@@ -4594,6 +5213,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "Role": {
+        "type": "string",
+        "description": "What a member may do in a space.",
+        "enum": [
+          "owner",
+          "editor",
+          "contributor"
+        ]
       },
       "SearchHit": {
         "type": "object",
@@ -4800,10 +5428,46 @@
             "type": "string"
           },
           "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Your role in this space."
+          },
+          "personal": {
+            "type": "boolean",
+            "description": "Your personal space: always private, only you are in it."
+          }
+        }
+      },
+      "SpaceView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "personal",
+          "role",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
             "type": "string"
           },
           "personal": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Your personal space: always private."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Your role here."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            },
+            "description": "Everyone in the space, owners first."
           }
         }
       },
@@ -4833,6 +5497,13 @@
               "null"
             ],
             "description": "`true` when your settings changed."
+          },
+          "spaces": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` when your spaces changed (you joined or left one, your role\nchanged, or a space was deleted). The next pull is a full sync."
           }
         }
       },
@@ -4992,6 +5663,14 @@
               "null"
             ]
           },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Move it, with everything under it, to another of your spaces.\nNeeds a role that can delete in its current space (moving out\nremoves it for the others there). Something inside a project or\nunder a task moves with it, unless this change also sets\n`project_id`/`parent_id` to null."
+          },
           "body": {
             "type": [
               "string",
@@ -5118,6 +5797,30 @@
           "dark"
         ]
       },
+      "UpdateMember": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateSpace": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "User": {
         "type": "object",
         "required": [
@@ -5200,6 +5903,10 @@
     {
       "name": "search",
       "description": "Full-text search across all kinds"
+    },
+    {
+      "name": "spaces",
+      "description": "Shared spaces and their members (roles: owner, editor, contributor)"
     },
     {
       "name": "sync",

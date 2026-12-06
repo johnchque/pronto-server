@@ -13,6 +13,7 @@ mod lists;
 mod resources;
 mod search;
 mod server;
+mod spaces;
 mod sync;
 
 use std::sync::Arc;
@@ -63,6 +64,7 @@ pub use crate::error::ErrorBody;
         (name = "events", description = "Events. A day's agenda: `from=<day>&to=<day>`"),
         (name = "notes", description = "Notes: documents, alone or in a project"),
         (name = "search", description = "Full-text search across all kinds"),
+        (name = "spaces", description = "Shared spaces and their members (roles: owner, editor, contributor)"),
         (name = "sync", description = "Offline-first sync: pull changes, push edits, listen for events"),
     ),
     components(schemas(ErrorBody, sync::SyncEvent))
@@ -113,6 +115,10 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(account::list_devices))
         .routes(routes!(account::revoke_device))
         .routes(routes!(admin::list_users, admin::create_user))
+        .routes(routes!(spaces::create))
+        .routes(routes!(spaces::get, spaces::update, spaces::delete))
+        .routes(routes!(spaces::add_member))
+        .routes(routes!(spaces::update_member, spaces::remove_member))
         .routes(routes!(lists::list_projects, items::projects::create))
         .routes(routes!(items::projects::get, items::projects::update, items::projects::delete))
         .routes(routes!(lists::list_tasks, items::tasks::create))

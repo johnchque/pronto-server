@@ -104,7 +104,8 @@ pub struct Pull {
     pub reset: bool,
     /// Items created or changed, in their current state, with bodies.
     pub changed: Vec<AnyItem>,
-    /// Items deleted since your cursor.
+    /// Items deleted since your cursor, or moved out of your spaces. Never
+    /// lists an item that is also in `changed`.
     pub deleted: Vec<Deleted>,
     /// Pass back as `cursor` next time.
     pub cursor: String,
@@ -183,6 +184,11 @@ pub async fn pull(
             None => {}
         }
     }
+    // An item that moved between two of your spaces is "gone" from one and
+    // "present" in the other. Within one page, report it only as changed, so
+    // the order an app applies the two lists in doesn't matter.
+    let present: HashSet<Uuid> = changed.iter().map(AnyItem::id).collect();
+    deleted.retain(|d| !present.contains(&d.id));
 
     Ok(Json(Pull {
         reset,
@@ -417,6 +423,19 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
         }
     };
 
+    // Roles, like the REST endpoints: deleting, or moving out of a space,
+    // needs a role that can delete there. (Unknown or deleted items are
+    // answered by the merge itself.)
+    if matches!(raw.op, MutationOp::Delete | MutationOp::Update)
+        && let Some(item) = state.content.get(raw.item_id, false).await?
+        && spaces.iter().any(|s| s.id == item.space_id)
+    {
+        match raw.op {
+            MutationOp::Delete => super::items::check_delete(spaces, item.space_id)?,
+            _ => super::items::check_move(spaces, &item, &patch)?,
+        }
+    }
+
     // Creates: the space, like `POST /{collection}`.
     let space = match raw.op {
         MutationOp::Create => Some(super::items::target_space(state, spaces, space_id, &patch).await?),
@@ -442,7 +461,7 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
 // ---------- events ----------
 
 /// The `data` of a `changes` event on `/sync/events`. Either way: pull.
-#[derive(Serialize, ToSchema)]
+#[derive(Default, Serialize, ToSchema)]
 pub struct SyncEvent {
     /// Set when something changed in this space.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -450,6 +469,10 @@ pub struct SyncEvent {
     /// `true` when your settings changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<bool>,
+    /// `true` when your spaces changed (you joined or left one, your role
+    /// changed, or a space was deleted). The next pull is a full sync.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spaces: Option<bool>,
 }
 
 impl SyncEvent {
@@ -464,7 +487,8 @@ impl SyncEvent {
 /// A stream of Server-Sent Events (`text/event-stream`). Every event is named
 /// `changes` and means "pull now"; its `data` is a `SyncEvent` JSON object:
 /// `{"space_id": "…"}` when something changed in one of your spaces,
-/// `{"settings": true}` when your settings changed, or `{}` when the server
+/// `{"settings": true}` when your settings changed, `{"spaces": true}` when
+/// your spaces changed (the next pull is a full sync), or `{}` when the server
 /// can't tell what (it fell behind). Keep-alive comments (`:`) come every few
 /// seconds; ignore them.
 /// Keep-alive comments are sent every few seconds.
@@ -483,30 +507,42 @@ pub async fn events(
     let user_id = auth.user.id;
     let rx = state.content.subscribe();
     let stopping = Box::pin(state.shutdown.stopping());
-    let stream = stream::unfold((rx, space_ids, stopping), move |(mut rx, space_ids, mut stopping)| async move {
-        loop {
-            let received = tokio::select! {
-                // The server is stopping: end the stream (apps reconnect).
-                () = &mut stopping => return None,
-                received = rx.recv() => received,
-            };
-            match received {
-                Ok(Changed::Settings(user)) if user == user_id => {
-                    let event = SyncEvent { space_id: None, settings: Some(true) }.event();
-                    return Some((Ok(event), (rx, space_ids, stopping)));
-                }
-                Ok(Changed::Settings(_)) => {}
-                Ok(Changed::Space(space)) => {
-                    if space_ids.contains(&space) {
-                        let event = SyncEvent { space_id: Some(space), settings: None }.event();
+    let state = state.clone();
+    let stream = stream::unfold((rx, space_ids, stopping), move |(mut rx, mut space_ids, mut stopping)| {
+        let state = state.clone();
+        async move {
+            loop {
+                let received = tokio::select! {
+                    // The server is stopping: end the stream (apps reconnect).
+                    () = &mut stopping => return None,
+                    received = rx.recv() => received,
+                };
+                match received {
+                    Ok(Changed::Settings(user)) if user == user_id => {
+                        let event = SyncEvent { settings: Some(true), ..SyncEvent::default() }.event();
                         return Some((Ok(event), (rx, space_ids, stopping)));
                     }
+                    Ok(Changed::Spaces(user)) if user == user_id => {
+                        // Follow the new set of spaces from now on.
+                        if let Ok(spaces) = accounts::list_spaces(&state.db, user_id).await {
+                            space_ids = spaces.into_iter().map(|s| s.id).collect();
+                        }
+                        let event = SyncEvent { spaces: Some(true), ..SyncEvent::default() }.event();
+                        return Some((Ok(event), (rx, space_ids, stopping)));
+                    }
+                    Ok(Changed::Settings(_) | Changed::Spaces(_)) => {}
+                    Ok(Changed::Space(space)) => {
+                        if space_ids.contains(&space) {
+                            let event = SyncEvent { space_id: Some(space), ..SyncEvent::default() }.event();
+                            return Some((Ok(event), (rx, space_ids, stopping)));
+                        }
+                    }
+                    // Missed some: tell the device to pull, without a space.
+                    Err(RecvError::Lagged(_)) => {
+                        return Some((Ok(SyncEvent::default().event()), (rx, space_ids, stopping)));
+                    }
+                    Err(RecvError::Closed) => return None,
                 }
-                // Missed some: tell the device to pull, without a space.
-                Err(RecvError::Lagged(_)) => {
-                    return Some((Ok(SyncEvent { space_id: None, settings: None }.event()), (rx, space_ids, stopping)));
-                }
-                Err(RecvError::Closed) => return None,
             }
         }
     });

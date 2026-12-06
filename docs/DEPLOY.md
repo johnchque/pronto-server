@@ -173,21 +173,18 @@ merging edits need it. This protects against a stolen disk or a leaked
 backup, not against whoever runs the server, so run it yourself or with a
 provider you trust.
 
-## Upgrading before 1.0
+## Upgrading
 
-Until version 1.0, the database schema is changed in place instead of by
-migrations. When an update changes it, the server refuses to start with
-a message. Then:
+Updates upgrade the database by themselves: new migrations run on start,
+keeping your data. Take a backup first (`deploy/backup.sh`, or your
+provider's), as with any upgrade.
 
-1. With the old version still running: `pronto export ./before-upgrade`
-   (and a database backup).
-2. Stop Pronto, drop and recreate the database (or `docker compose down -v`
-   for the bundled one).
-3. Start the new version, sign up again, and
-   `pronto import ./before-upgrade/<username> --user <username>`.
-4. Devices log in again and do one full sync.
-
-From 1.0 on, updates migrate the database by themselves.
+If a server built before the move to numbered migrations (M7) refuses to
+start with a migration error, its database was created by an older version
+of the first schema file. Then: `pronto export ./before-upgrade` with the old
+version, drop and recreate the database, start the new version, sign up
+again, `pronto import ./before-upgrade/<username> --user <username>`, and log
+the devices in again.
 
 ## What has been tested
 

@@ -22,7 +22,8 @@ Key rules (details in CONVENTIONS.md):
   any other way. Conflicts are per field, latest edit wins, text never lost.
 - Deletes are final on the server and leave markers (cleared after
   `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
-- Before 1.0: no migrations (edit `migrations/0001_init.sql` in place).
+- Schema changes are new numbered migrations (`migrations/0002_…`, …): a
+  deployed server has real data. Never edit an applied migration.
 - Plans for upcoming work: `docs/plans/` (M6.6: hardening after the review).
 - Decisions and why: `docs/decisions/` (0001: the server stores data in
   Postgres; files live on the devices).

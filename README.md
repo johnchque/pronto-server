@@ -6,7 +6,7 @@ devices (open them in any editor or in Obsidian); the server keeps everything
 in Postgres and keeps every device in sync.
 
 - **Projects** with their own docs, **tasks**, **events** and **notes**
-- **Spaces** to share projects with someone else
+- **Shared spaces** with roles (owner, editor, contributor) to share projects with someone else
 - One server for every client: native Android, native macOS, web
 - One small Docker container, plus Postgres
 
@@ -67,12 +67,16 @@ signup may answer `503 busy` with `Retry-After`.
 | `GET/PATCH /me/settings`    | user  | Your settings on every device: `theme` (`system`/`light`/`dark`), `timezone` (IANA; lists use it when no `tz` is sent) |
 | `GET /devices`              | user  | Your logged-in devices                              |
 | `DELETE /devices/{id}`      | user  | Log a device out                                    |
+| `POST /spaces`              | user  | `{name}`: create a shared space (you're its owner)  |
+| `GET/PATCH/DELETE /spaces/{id}` | member/owner | A space with its members; rename; delete with everything in it |
+| `POST /spaces/{id}/members` | owner | `{username, role}`: add someone (`owner`, `editor`, `contributor`) |
+| `PATCH/DELETE /spaces/{id}/members/{user_id}` | owner | Change a role; remove someone (or yourself: leave) |
 | `GET /admin/users`          | admin | List users                                          |
 | `POST /admin/users`         | admin | `{username, password, display_name?}` create a user |
 | `GET /projects`, `/tasks`, `/events`, `/notes` | user | List, with filters, sorting and pagination (below) |
 | `POST /{collection}`        | user  | Create one: `{title, space_id?, project_id?, …}`   |
 | `GET /{collection}/{id}`    | user  | One, with its Markdown `body`                       |
-| `PATCH /{collection}/{id}`  | user  | Change fields; absent = keep, `null` = clear        |
+| `PATCH /{collection}/{id}`  | user  | Change fields; absent = keep, `null` = clear; `space_id` moves it (and everything under it) to another space |
 | `DELETE /{collection}/{id}` | user  | Delete it (a project with its contents, a task with its subtasks) |
 | `GET /search?q=`            | user  | Full-text search; filters `kind`, `status`, `project_id`, `space_id`, `limit` |
 

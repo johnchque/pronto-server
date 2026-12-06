@@ -20,6 +20,8 @@ pub type Nullable<T> = Option<Option<T>>;
 pub struct ItemPatch {
     pub title: Option<String>,
     pub body: Option<String>,
+    /// Move to another space (with everything under the item).
+    pub space_id: Option<Uuid>,
     #[serde(default, deserialize_with = "nullable")]
     pub project_id: Nullable<Uuid>,
     #[serde(default, deserialize_with = "nullable")]
@@ -61,6 +63,7 @@ pub struct ItemPatch {
 pub const FIELDS: &[&str] = &[
     "title",
     "body",
+    "space_id",
     "project_id",
     "parent_id",
     "section",
@@ -88,6 +91,7 @@ impl ItemPatch {
         let set = [
             ("title", self.title.is_some()),
             ("body", self.body.is_some()),
+            ("space_id", self.space_id.is_some()),
             ("project_id", self.project_id.is_some()),
             ("parent_id", self.parent_id.is_some()),
             ("section", self.section.is_some()),
@@ -115,6 +119,7 @@ impl ItemPatch {
         match field {
             "title" => self.title = None,
             "body" => self.body = None,
+            "space_id" => self.space_id = None,
             "project_id" => self.project_id = None,
             "parent_id" => self.parent_id = None,
             "section" => self.section = None,
@@ -162,8 +167,8 @@ pub fn clean_title(raw: &str) -> Result<String, ContentError> {
     Ok(title)
 }
 
-/// Apply every field of `p` except `title` and `project_id`, which the caller
-/// checks and sets (they depend on other items).
+/// Apply every field of `p` except `title`, `space_id` and `project_id`, which
+/// the caller checks and sets (they depend on other items).
 pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
     use Kind::{Event, Note, Project, Task};
     let kind = doc.kind;
@@ -310,7 +315,7 @@ mod tests {
     #[test]
     fn fields_and_drop_field_cover_every_field() {
         let all = patch(serde_json::json!({
-            "title": "t", "body": "b", "project_id": null, "parent_id": null, "section": "s", "status": "done",
+            "title": "t", "body": "b", "space_id": "0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d", "project_id": null, "parent_id": null, "section": "s", "status": "done",
             "priority": "low", "due": null, "scheduled": null, "duration_minutes": null, "completed": null, "start": null, "end": null,
             "timezone": null, "location": null, "repeat": null, "color": null, "sections": [], "tags": [], "extra": {}
         }));

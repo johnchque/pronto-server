@@ -34,9 +34,9 @@ an app doesn't need them.
 |---|---|---|
 | 400 | Invalid input (`invalid_body`, `invalid_query`, `title_required`, …) | Show the problem; don't retry unchanged |
 | 401 | Token missing, revoked or invalid | Go to login (the device was logged out) |
-| 403 | Not allowed (`admin_only`, `signup_closed`, wrong current password) | Explain |
+| 403 | Not allowed (`admin_only`, `signup_closed`, `owner_only`, `delete_not_allowed`, wrong current password) | Explain |
 | 404 | Doesn't exist **or isn't yours** | Treat as gone |
-| 409 | `username_taken` | Explain |
+| 409 | `username_taken`, `already_member`, `last_owner` | Explain |
 | 412 | `edit_conflict`: the item changed since you loaded it | Reload it, show the latest version |
 | 413 | `payload_too_large`: request body too big (a sync push over 16 MB) | Send fewer mutations at once |
 | 429 | `too_many_attempts` (login), with `Retry-After` seconds | Wait |
@@ -138,6 +138,47 @@ everything in it (nested projects included); deleting a task deletes its
 subtasks. If your app offers undo or a trash, keep the item locally (e.g.
 move its file to `.trash/`) and re-create it on undo with a new id: a
 deleted id is never accepted again.
+
+### Sharing (spaces)
+
+Every item lives in a **space** (`space_id`). `GET /me` lists yours, each
+with your `role` and `personal`.
+
+- Your **personal space** is private, always. To share, create a **shared
+  space** and move projects into it.
+- Roles in a shared space:
+  - `owner`: everything, plus members, roles, renaming and deleting the space;
+  - `editor`: create, edit and delete;
+  - `contributor`: create and edit; deleting, or moving something out of
+    the space, answers `403 delete_not_allowed`. Hide those actions for them.
+
+| Request | |
+|---|---|
+| `POST /spaces` `{name}` | Create a shared space; you're its owner |
+| `GET /spaces/{id}` | `{id, name, personal, role, members: [{user_id, username, display_name, role}]}` |
+| `PATCH /spaces/{id}` `{name}` | Rename (owners) |
+| `DELETE /spaces/{id}` | Delete it **with everything in it** (owners) |
+| `POST /spaces/{id}/members` `{username, role}` | Add an existing account (owners); `400 unknown_user`, `409 already_member` |
+| `PATCH /spaces/{id}/members/{user_id}` `{role}` | Change a role (owners) |
+| `DELETE /spaces/{id}/members/{user_id}` | Remove someone (owners), or leave (your own id) |
+
+A space always keeps an owner (`409 last_owner`). Personal spaces can't get
+members (`400 personal_space`).
+
+**Moving** an item: `PATCH` it with `{"space_id": "…"}` (or a sync `update`
+with that field). It takes everything under it along: a project's contents,
+a task's subtasks. Something inside a project or under a task can't move on
+its own (`400 move_with_parent`) unless the same change sets `project_id` or
+`parent_id` to null. A space you're not in answers `404`.
+
+**What your device sees:**
+- Joining or leaving a space, or a role change, makes your next pull a full
+  sync (`reset: true`). The event stream says `{"spaces": true}`.
+- An item moved out of all your spaces arrives in `deleted`: remove it
+  locally. Moved between two of your spaces, it arrives in `changed` with
+  its new `space_id` (never also in `deleted`).
+- Keep the local copy per space, e.g. one folder per space in your vault
+  (see VAULT_FORMAT.md), so moving a project moves its folder.
 
 ## 4. Reading: lists, filters, screens
 
@@ -338,8 +379,6 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 ## 8. Not there yet
 
-- **Sharing spaces** with other users (M7): a pull answers `reset: true`
-  when your spaces change.
 - **Recurring items** (`repeat`) show only their stored date (M8).
 - **Reminders** (M9) and **attachments** (M10).
 
@@ -347,6 +386,20 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 Newest first. Server work that changes anything above must add an entry.
 
+- **M7 (sharing):**
+  - Shared spaces: `POST/GET/PATCH/DELETE /spaces`, members with
+    `POST/PATCH/DELETE /spaces/{id}/members`.
+  - `role` in `GET /me` is now `owner`, `editor` or `contributor` (was
+    `owner`/`member`; old `member`s became `editor`).
+  - Contributors get `403 delete_not_allowed` for deletes and moves out.
+  - Update bodies and sync updates accept `space_id` to move an item (and
+    everything under it); `400 move_with_parent` for something inside a
+    project or under a task.
+  - Pulls never list one item in both `changed` and `deleted`. Items moved
+    out of your spaces come as `deleted`.
+  - Events: `{"spaces": true}` when your spaces change.
+  - New error codes: `owner_only`, `delete_not_allowed`, `unknown_user`,
+    `already_member`, `last_owner`, `personal_space`, `move_with_parent`.
 - **M6.6 (hardening):**
   - Login, signup and password changes can answer `503 busy` with
     `Retry-After` when the server is flooded with logins: wait and retry.

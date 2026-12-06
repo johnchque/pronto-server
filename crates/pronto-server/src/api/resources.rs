@@ -157,6 +157,15 @@ pub enum AnyItem {
 }
 
 impl AnyItem {
+    pub fn id(&self) -> Uuid {
+        match self {
+            Self::Project(p) => p.id,
+            Self::Task(t) => t.id,
+            Self::Event(e) => e.id,
+            Self::Note(n) => n.id,
+        }
+    }
+
     pub fn build(item: Item) -> Self {
         match item.kind {
             Kind::Project => Self::Project(Project::build(item)),
@@ -201,6 +210,12 @@ macro_rules! write_bodies {
         #[serde(deny_unknown_fields)]
         pub struct $patch {
             pub title: Option<String>,
+            /// Move it, with everything under it, to another of your spaces.
+            /// Needs a role that can delete in its current space (moving out
+            /// removes it for the others there). Something inside a project or
+            /// under a task moves with it, unless this change also sets
+            /// `project_id`/`parent_id` to null.
+            pub space_id: Option<Uuid>,
             /// Markdown; replaces the whole body.
             pub body: Option<String>,
             $(
@@ -236,6 +251,7 @@ macro_rules! write_bodies {
             fn from(p: $patch) -> Self {
                 ItemPatch {
                     title: p.title,
+                    space_id: p.space_id,
                     body: p.body,
                     $( $nfield: p.$nfield, )*
                     $( $pfield: p.$pfield, )*

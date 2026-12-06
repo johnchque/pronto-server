@@ -36,7 +36,27 @@ pub struct Change {
     pub item_id: Uuid,
     pub seq: i64,
     pub kind: Kind,
-    pub deleted: bool,
+    /// Gone from this space: deleted, or moved to another space.
+    pub removed: bool,
+}
+
+/// An item's state in a space, as the change log records it.
+#[derive(Debug, Clone, Copy)]
+enum State {
+    Present,
+    Deleted,
+    /// It left this space for another one.
+    Moved,
+}
+
+impl State {
+    fn as_str(self) -> &'static str {
+        match self {
+            State::Present => "present",
+            State::Deleted => "deleted",
+            State::Moved => "moved",
+        }
+    }
 }
 
 /// Which items to list. `None` means "don't filter on this".
@@ -98,7 +118,7 @@ impl Store {
     pub async fn save(&self, item: &Item, fields: &[&str], clock: &Hlc) -> sqlx::Result<Item> {
         let mut tx = self.begin_write().await?;
         let version = upsert_row(&mut tx, item).await?;
-        log_change(&mut tx, item.id, item.space_id, item.kind, false).await?;
+        log_change(&mut tx, item.id, item.space_id, item.kind, State::Present).await?;
         sqlx::query(
             "INSERT INTO field_clocks (item_id, field, clock) SELECT $1, f, $3 FROM unnest($2::text[]) AS f
              ON CONFLICT (item_id, field) DO UPDATE SET clock = excluded.clock",
@@ -210,10 +230,38 @@ impl Store {
                 .await?;
         for (id, space_id, kind) in removed {
             if let Ok(kind) = kind.parse() {
-                log_change(&mut tx, id, space_id, kind, true).await?;
+                log_change(&mut tx, id, space_id, kind, State::Deleted).await?;
             }
         }
         tx.commit().await
+    }
+
+    /// Move `ids` to `space` in one transaction. For each item that changes
+    /// space, the log gets a `moved` entry for the old space first, then a
+    /// `present` one for the new space.
+    pub async fn move_to_space(&self, ids: &[Uuid], space: Uuid) -> sqlx::Result<()> {
+        let mut tx = self.begin_write().await?;
+        let moved: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            "UPDATE items i SET space_id = $2, version = i.version + 1
+             FROM items old WHERE old.id = i.id AND i.id = ANY($1) AND i.space_id <> $2
+             RETURNING i.id, old.space_id, i.kind",
+        )
+        .bind(ids)
+        .bind(space)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, from, kind) in moved {
+            if let Ok(kind) = kind.parse() {
+                log_change(&mut tx, id, from, kind, State::Moved).await?;
+                log_change(&mut tx, id, space, kind, State::Present).await?;
+            }
+        }
+        tx.commit().await
+    }
+
+    /// Every item in `space`.
+    pub async fn ids_in(&self, space: Uuid) -> sqlx::Result<Vec<Uuid>> {
+        sqlx::query_scalar("SELECT id FROM items WHERE space_id = $1").bind(space).fetch_all(&self.pool).await
     }
 
     /// A transaction for writes that log changes: it holds the change-log
@@ -254,7 +302,8 @@ impl Store {
         let mut tx = self.begin_write().await?;
         let (count, max): (i64, Option<i64>) = sqlx::query_as(
             "WITH gone AS (
-                 DELETE FROM changes WHERE deleted AND changed_at < now() - make_interval(days => $1) RETURNING seq
+                 DELETE FROM changes WHERE state <> 'present' AND changed_at < now() - make_interval(days => $1)
+                 RETURNING seq
              )
              SELECT count(*), max(seq) FROM gone",
         )
@@ -277,7 +326,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let rows: Vec<(Uuid, i64, String, bool)> = sqlx::query_as(
-            "SELECT item_id, seq, kind, deleted FROM changes WHERE seq > $1 AND space_id = ANY($2)
+            "SELECT item_id, seq, kind, state <> 'present' FROM changes WHERE seq > $1 AND space_id = ANY($2)
              ORDER BY seq LIMIT $3",
         )
         .bind(after)
@@ -287,19 +336,18 @@ impl Store {
         .await?;
         Ok(rows
             .into_iter()
-            .filter_map(|(item_id, seq, kind, deleted)| {
-                Some(Change { item_id, seq, kind: kind.parse().ok()?, deleted })
+            .filter_map(|(item_id, seq, kind, removed)| {
+                Some(Change { item_id, seq, kind: kind.parse().ok()?, removed })
             })
             .collect())
     }
 
     /// Whether `id` existed once and was deleted.
     pub async fn is_deleted(&self, id: Uuid) -> sqlx::Result<bool> {
-        let deleted: Option<bool> = sqlx::query_scalar("SELECT deleted FROM changes WHERE item_id = $1")
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM changes WHERE item_id = $1 AND state = 'deleted')")
             .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(deleted == Some(true))
+            .fetch_one(&self.pool)
+            .await
     }
 
     /// When each field of `id` was last written.
@@ -381,24 +429,25 @@ pub struct SettingsRow {
     pub updated_at: Timestamp,
 }
 
-/// Give `id` the next change number. Each item keeps only its latest change.
+/// Give `id` the next change number in `space_id`. Each item keeps only its
+/// latest change per space.
 async fn log_change(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     space_id: Uuid,
     kind: Kind,
-    deleted: bool,
+    state: State,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO changes (item_id, seq, space_id, kind, deleted, changed_at)
+        "INSERT INTO changes (item_id, seq, space_id, kind, state, changed_at)
          VALUES ($1, nextval('change_seq'), $2, $3, $4, now())
-         ON CONFLICT (item_id) DO UPDATE SET seq = excluded.seq, space_id = excluded.space_id, kind = excluded.kind,
-                                             deleted = excluded.deleted, changed_at = excluded.changed_at",
+         ON CONFLICT (item_id, space_id) DO UPDATE SET seq = excluded.seq, kind = excluded.kind,
+                                                       state = excluded.state, changed_at = excluded.changed_at",
     )
     .bind(id)
     .bind(space_id)
     .bind(kind.as_str())
-    .bind(deleted)
+    .bind(state.as_str())
     .execute(&mut **tx)
     .await?;
     Ok(())

@@ -24,9 +24,9 @@ in the same commit.
      undo and trash belong to the apps.
 4. **Every write is one transaction**: the row, the change log entry and the
    field clocks are written together, or not at all.
-5. **Before 1.0, schemas change without migrations** (see ARCHITECTURE.md):
-   `migrations/0001_init.sql` is edited in place. From 1.0 on, every schema
-   change is a new numbered migration.
+5. **Every schema change is a new numbered migration** (`0002_sharing.sql`,
+   …) that upgrades a live database in place. Never edit a migration that
+   has been applied anywhere: sqlx refuses to start when one changed.
 
 ## Code layout
 
@@ -107,7 +107,7 @@ Dependencies point down only: `api` → `content` → `vault` → `model`
 - **Writes take `Content::write_lock`**, so the checks an operation makes
   (parents, projects, cycles) still hold when it writes.
 - **The database (Postgres):**
-  - The schema is in `migrations/0001_init.sql`, with typed columns
+  - The schema is in `migrations/` (`0001_init.sql` plus later ones), with typed columns
     (`uuid`, `timestamptz`, `text[]`, `jsonb`). Item dates stay `text`
     in their written form, since a date or floating time isn't an instant.
   - `CHECK` constraints enforce what applies to each kind.
@@ -124,8 +124,9 @@ Dependencies point down only: `api` → `content` → `vault` → `model`
   clock, or the device's time for pushed mutations) and notify listeners.
   `Store::save` and `Store::delete` log the change (and stamp clocks) in the
   same transaction. Never write items any other way.
-- **Changing the schema** before 1.0 means editing `0001_init.sql`; existing
-  development databases are dropped and recreated.
+- **Changing the schema** means a new migration file. Try it on a scratch
+  database that already has the old schema and some rows (the tests start
+  from empty databases, so they don't show what an upgrade does to data).
 - **Validation errors** are `ContentError::invalid("code", "message")`, which
   the API turns into 400 with that code.
 - **Logging:**
@@ -158,7 +159,7 @@ Dependencies point down only: `api` → `content` → `vault` → `model`
 ## Checklists
 
 **Adding a property** (e.g. `estimate` on tasks):
-1. `migrations/0001_init.sql`: the column, and a `CHECK` for other kinds.
+1. A new migration: the column, and a `CHECK` for other kinds.
 2. `content/mod.rs`: the `Item` field (and `Item::new`).
 3. `content/store.rs`: `COLUMNS`, `Row`, `into_item`, `upsert_row`.
 4. `content/patch.rs`: the `ItemPatch` field, `apply` with `check_kind`,
