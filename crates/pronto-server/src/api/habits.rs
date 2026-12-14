@@ -90,38 +90,6 @@ pub async fn due(
     Ok(Json(DueList { day, items }))
 }
 
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct RangeQuery {
-    /// From this day (inclusive).
-    #[param(value_type = Option<String>, format = Date)]
-    from: Option<Date>,
-    /// Up to this day (inclusive).
-    #[param(value_type = Option<String>, format = Date)]
-    to: Option<Date>,
-}
-
-/// `GET /api/v1/habits/{id}/checkins?from=…&to=…`: check-ins, oldest first
-/// (e.g. for a calendar).
-#[utoipa::path(get, path = "/habits/{id}/checkins", tag = "habits", operation_id = "listHabitCheckins",
-    security(("token" = [])),
-    params(("id" = Uuid, Path), RangeQuery),
-    responses(
-        (status = 200, body = Vec<CheckinView>),
-        (status = 401, description = "Missing or invalid token", body = ErrorBody),
-        (status = 404, description = "Not found", body = ErrorBody),
-    ))]
-pub async fn checkins(
-    State(state): State<Arc<AppState>>,
-    auth: AuthUser,
-    Path(id): Path<Uuid>,
-    Query(q): Query<RangeQuery>,
-) -> ApiResult<Json<Vec<CheckinView>>> {
-    super::items::accessible::<Habit>(&state, &auth, id, false).await?;
-    let checkins = state.content.checkins(id, q.from, q.to).await?;
-    Ok(Json(checkins.into_iter().map(CheckinView::from).collect()))
-}
-
 /// What to record for a day.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]

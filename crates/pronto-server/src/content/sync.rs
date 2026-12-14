@@ -27,7 +27,7 @@ use crate::model::Kind;
 
 use super::hlc::Hlc;
 use super::patch::ItemPatch;
-use super::store::{Change, Checkin, Entity};
+use super::store::{Change, Checkin, SyncKind};
 use super::{Content, ContentError, Item, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,7 +222,11 @@ impl Content {
     ) -> Result<Vec<(Change, Option<Synced>)>> {
         let changes = self.store.changes_since(after, spaces, limit).await?;
         let live = |checkin: bool| -> Vec<Uuid> {
-            changes.iter().filter(|c| !c.removed && (c.kind == Entity::Checkin) == checkin).map(|c| c.item_id).collect()
+            changes
+                .iter()
+                .filter(|c| !c.removed && (c.kind == SyncKind::Checkin) == checkin)
+                .map(|c| c.item_id)
+                .collect()
         };
         let mut items: std::collections::HashMap<Uuid, Item> =
             self.store.get_many(&live(false)).await?.into_iter().map(|i| (i.id, i)).collect();
@@ -233,8 +237,8 @@ impl Content {
             .map(|change| {
                 let synced = match (change.removed, change.kind) {
                     (true, _) => None,
-                    (false, Entity::Checkin) => checkins.remove(&change.item_id).map(Synced::Checkin),
-                    (false, Entity::Item(_)) => items.remove(&change.item_id).map(|i| Synced::Item(Box::new(i))),
+                    (false, SyncKind::Checkin) => checkins.remove(&change.item_id).map(Synced::Checkin),
+                    (false, _) => items.remove(&change.item_id).map(|i| Synced::Item(Box::new(i))),
                 };
                 (change, synced)
             })

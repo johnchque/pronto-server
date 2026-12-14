@@ -4,7 +4,9 @@
 //! Settings merge like item fields: each one remembers when it was last
 //! written, and the latest edit wins, whichever device syncs first.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+
+use crate::model::keyword_enum;
 use uuid::Uuid;
 
 use super::hlc::Hlc;
@@ -12,8 +14,7 @@ use super::patch::{Nullable, nullable};
 use super::store::SettingsRow;
 use super::{Content, ContentError, Result};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Theme {
     /// Follow the device.
     #[default]
@@ -22,46 +23,22 @@ pub enum Theme {
     Dark,
 }
 
-impl Theme {
-    fn as_str(self) -> &'static str {
-        match self {
-            Theme::System => "system",
-            Theme::Light => "light",
-            Theme::Dark => "dark",
-        }
-    }
-
-    fn parse(s: &str) -> Self {
-        match s {
-            "light" => Theme::Light,
-            "dark" => Theme::Dark,
-            _ => Theme::System,
-        }
-    }
-}
+keyword_enum!(Theme { System => "system", Light => "light", Dark => "dark" });
 
 /// The first day of the week: for "times a week" habits and week views.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WeekStart {
-    /// ISO weeks.
+    /// ISO 8601 weeks.
     #[default]
     Monday,
     Sunday,
 }
 
+keyword_enum!(
+    "The first day of the week: for \"times a week\" habits and week views."
+    WeekStart { Monday => "monday", Sunday => "sunday" });
+
 impl WeekStart {
-    fn as_str(self) -> &'static str {
-        match self {
-            WeekStart::Monday => "monday",
-            WeekStart::Sunday => "sunday",
-        }
-    }
-
-    fn parse(s: &str) -> Self {
-        if s == "sunday" { WeekStart::Sunday } else { WeekStart::Monday }
-    }
-
     pub fn weekday(self) -> jiff::civil::Weekday {
         match self {
             WeekStart::Monday => jiff::civil::Weekday::Monday,
@@ -97,8 +74,8 @@ impl Settings {
                 seq: 0,
             },
             Some(r) => Settings {
-                theme: Theme::parse(&r.theme),
-                week_start: WeekStart::parse(&r.week_start),
+                theme: r.theme.parse().unwrap_or_default(),
+                week_start: r.week_start.parse().unwrap_or_default(),
                 timezone: r.timezone.clone(),
                 etag: r.version.to_string(),
                 updated_at: Some(r.updated_at),

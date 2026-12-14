@@ -13,7 +13,7 @@ use jiff::tz::{Offset, TimeZone};
 use jiff::{Timestamp, ToSpan};
 
 use crate::model::When;
-use crate::model::recurrence::Rule;
+use crate::model::recurrence::{Rule, Until};
 
 /// At most this many occurrences are produced for one item in one request.
 pub const MAX_OCCURRENCES: usize = 1000;
@@ -55,6 +55,41 @@ fn until(rule: &Rule, start: When, tz: Option<&TimeZone>) -> Option<DateTime> {
         // Dates and floating times have no zone: compare in UTC.
         _ => Offset::UTC.to_datetime(ts),
     })
+}
+
+/// Write the rule's `UNTIL` in the form RFC 5545 requires for a series
+/// starting at `start`: a date for an all-day series, local time for a
+/// floating one, UTC for one in a time zone (`tz`, else the start's offset).
+/// The moment it stands for doesn't change; a date means "through that day".
+/// Returns whether it changed.
+pub fn normalize_until(rule: &mut Rule, start: When, tz: Option<&TimeZone>) -> bool {
+    let Some(until) = rule.until else { return false };
+    let end_of = |d: Date| d.to_datetime(jiff::civil::time(23, 59, 59, 0));
+    let zone = match (start, tz) {
+        (When::Absolute(..), Some(tz)) => Some(tz.clone()),
+        (When::Absolute(_, offset), None) => Some(TimeZone::fixed(offset)),
+        _ => None,
+    };
+    let normalized = match (start, until, &zone) {
+        (When::Date(_), Until::Date(_), _) => until,
+        (When::Date(_), Until::Local(dt), _) => Until::Date(dt.date()),
+        (When::Date(_), Until::Utc(ts), _) => Until::Date(Offset::UTC.to_datetime(ts).date()),
+        (When::Local(_), Until::Date(d), _) => Until::Local(end_of(d)),
+        (When::Local(_), Until::Local(_), _) => until,
+        (When::Local(_), Until::Utc(ts), _) => Until::Local(Offset::UTC.to_datetime(ts)),
+        (When::Absolute(..), Until::Utc(_), _) => until,
+        (When::Absolute(..), Until::Date(d), Some(zone)) => match zone.to_ambiguous_timestamp(end_of(d)).later() {
+            Ok(ts) => Until::Utc(ts),
+            Err(_) => until,
+        },
+        (When::Absolute(..), Until::Local(dt), Some(zone)) => match zone.to_ambiguous_timestamp(dt).compatible() {
+            Ok(ts) => Until::Utc(ts),
+            Err(_) => until,
+        },
+        (When::Absolute(..), _, None) => until,
+    };
+    rule.until = Some(normalized);
+    normalized != until
 }
 
 /// The occurrences of a series starting at `start`, from `from` to `to`
@@ -158,6 +193,38 @@ mod tests {
         );
         let shown: Vec<String> = days.iter().map(When::to_string).collect();
         assert_eq!(shown, ["2027-03-27T09:00:00+01:00", "2027-03-28T09:00:00+02:00"]);
+    }
+
+    #[test]
+    fn until_takes_the_form_of_the_start() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let cases = [
+            ("FREQ=DAILY;UNTIL=20261231T090000Z", "2026-12-01", None, "FREQ=DAILY;UNTIL=20261231"),
+            ("FREQ=DAILY;UNTIL=20261231", "2026-12-01T09:00", None, "FREQ=DAILY;UNTIL=20261231T235959"),
+            (
+                "FREQ=DAILY;UNTIL=20261231",
+                "2026-12-01T09:00:00+01:00",
+                Some(&berlin),
+                "FREQ=DAILY;UNTIL=20261231T225959Z",
+            ),
+            (
+                "FREQ=DAILY;UNTIL=20261231T090000",
+                "2026-12-01T09:00:00+01:00",
+                Some(&berlin),
+                "FREQ=DAILY;UNTIL=20261231T080000Z",
+            ),
+            (
+                "FREQ=DAILY;UNTIL=20261231T080000Z",
+                "2026-12-01T09:00:00+01:00",
+                Some(&berlin),
+                "FREQ=DAILY;UNTIL=20261231T080000Z",
+            ),
+        ];
+        for (input, start, tz, expected) in cases {
+            let mut r = rule(input);
+            normalize_until(&mut r, w(start), tz);
+            assert_eq!(r.to_string(), expected, "{input} from {start}");
+        }
     }
 
     #[test]

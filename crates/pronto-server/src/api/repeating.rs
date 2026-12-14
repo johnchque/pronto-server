@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::resources::{CheckinView, Task};
+use super::resources::Task;
 use super::{ErrorBody, Json, Path, Query};
 use crate::AppState;
 use crate::auth::AuthUser;
@@ -62,36 +62,4 @@ pub async fn occurrences(
         state.content.task_occurrences(&task, q.to, limit)
     };
     Ok(Json(Occurrences { occurrences }))
-}
-
-#[derive(Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct CheckinsQuery {
-    /// From this day (inclusive).
-    #[param(value_type = Option<String>, format = Date)]
-    from: Option<Date>,
-    /// Up to this day (inclusive).
-    #[param(value_type = Option<String>, format = Date)]
-    to: Option<Date>,
-}
-
-/// `GET /api/v1/tasks/{id}/checkins?from=…&to=…`: when a repeating task was
-/// done or skipped, oldest first.
-#[utoipa::path(get, path = "/tasks/{id}/checkins", tag = "tasks", operation_id = "listTaskCheckins",
-    security(("token" = [])),
-    params(("id" = Uuid, Path), CheckinsQuery),
-    responses(
-        (status = 200, body = Vec<CheckinView>),
-        (status = 401, description = "Missing or invalid token", body = ErrorBody),
-        (status = 404, description = "Not found", body = ErrorBody),
-    ))]
-pub async fn checkins(
-    State(state): State<Arc<AppState>>,
-    auth: AuthUser,
-    Path(id): Path<Uuid>,
-    Query(q): Query<CheckinsQuery>,
-) -> ApiResult<Json<Vec<CheckinView>>> {
-    super::items::accessible::<Task>(&state, &auth, id, false).await?;
-    let checkins = state.content.checkins(id, q.from, q.to).await?;
-    Ok(Json(checkins.into_iter().map(CheckinView::from).collect()))
 }

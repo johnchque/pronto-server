@@ -275,3 +275,31 @@ async fn events_in_a_time_zone_keep_their_local_time(pool: PgPool) {
     let page = s.get("/api/v1/events?from=2027-03-27&to=2027-03-31&tz=Europe/Berlin", &t).await.body;
     assert_eq!(starts(&page), ["2027-03-27T09:00:00+01:00", "2027-03-28T09:00:00+02:00", "2027-03-29T09:00:00+02:00"]);
 }
+
+#[sqlx::test]
+async fn until_follows_the_start(pool: PgPool) {
+    let (s, t) = setup(pool).await;
+    // An all-day series ending at a time: stored as a date, as RFC 5545 asks.
+    let e = create(
+        &s,
+        &t,
+        "events",
+        json!({ "title": "Course", "start": "2027-01-04", "repeat": "FREQ=WEEKLY;UNTIL=20270201T120000Z" }),
+    )
+    .await;
+    assert_eq!(e["repeat"], "FREQ=WEEKLY;UNTIL=20270201");
+    // A series in Berlin ending on a day: through that day, in UTC.
+    let e = create(
+        &s,
+        &t,
+        "events",
+        json!({ "title": "Call", "start": "2027-01-04T09:00:00+01:00", "timezone": "Europe/Berlin",
+                "repeat": "FREQ=DAILY;UNTIL=20270110" }),
+    )
+    .await;
+    assert_eq!(e["repeat"], "FREQ=DAILY;UNTIL=20270110T225959Z");
+    // Moving it to an all-day start rewrites the end too.
+    let url = format!("/api/v1/events/{}", id(&e));
+    let moved = patch(&s, &t, &url, json!({ "start": "2027-01-04", "timezone": null })).await;
+    assert_eq!(moved["repeat"], "FREQ=DAILY;UNTIL=20270110");
+}

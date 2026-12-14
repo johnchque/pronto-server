@@ -128,7 +128,8 @@ Keep the form when you edit:
 - `duration_minutes` is 1–10080 (`invalid_duration`).
 - `repeat` is an iCalendar RRULE like `FREQ=WEEKLY;BYDAY=MO`
   (`invalid_repeat` otherwise; see "Repeating tasks and events"). The server
-  stores it in canonical form, so read it back after writing.
+  stores it in canonical form (with `UNTIL` in the form the start needs), so
+  read it back after writing.
 - A repeating task needs `scheduled` or `due` (`repeat_needs_date`).
 - Subtasks' parents must be tasks, and cycles are rejected (`parent_cycle`,
   `project_cycle`).
@@ -143,7 +144,8 @@ setting `todo` clears it. A repeating task works differently; see below.
 `repeat` is an iCalendar RRULE (RFC 5545), the same as Apple and Google
 Calendar use. Supported: `FREQ` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`),
 `INTERVAL`, `COUNT` or `UNTIL`, `BYDAY` (`MO`, `1MO`, `-1FR`), `BYMONTHDAY`
-(`15`, `-1`), `BYMONTH`, `WKST`. Anything else gets `invalid_repeat`.
+(`15`, `-1`), `BYMONTH`, `BYSETPOS` (`-1`: the last of the matching days),
+`WKST`. Anything else gets `invalid_repeat`.
 The rule runs in the form of the item's date: a date repeats as dates, a
 floating time at that time of day, an absolute time in the event's
 `timezone` (so 09:00 stays 09:00 across daylight saving time).
@@ -492,6 +494,16 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 ## Changes
 
 Newest first. Server work that changes anything above must add an entry.
+
+- **M14 (standards alignment), in progress:**
+  - `repeat` accepts `BYSETPOS` (e.g. the last weekday of the month:
+    `FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`).
+  - `UNTIL` is stored in the form RFC 5545 requires for the item's start: a
+    date for all-day items, UTC (`…Z`) in a time zone, local time when
+    floating. The moment it stands for doesn't change (a date means
+    "through that day"). Read `repeat` back after writing.
+  - Coming in the same milestone, all at once: the new time model and field
+    names (see docs/plans/m14-standards.md).
 
 - **M13 (habits):**
   - A fifth kind, `habit`, at `/habits` (and in search, sync and `AnyItem`

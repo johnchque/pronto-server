@@ -33,10 +33,11 @@ use crate::content::Changed;
 use crate::content::habits::{CheckinChange, CheckinMutation};
 use crate::content::hlc::Hlc;
 use crate::content::patch::ItemPatch;
-use crate::content::store::{Checkin, CheckinState, Entity};
+use crate::content::store::{Checkin, CheckinState};
 use crate::content::sync::Synced;
 use crate::content::sync::{Mutation, Op, Status};
 use crate::error::{ApiError, ApiResult};
+use crate::model::SyncKind;
 
 const DEFAULT_PULL_LIMIT: u32 = 500;
 const MAX_PULL_LIMIT: u32 = 2000;
@@ -94,31 +95,6 @@ pub struct PullQuery {
     limit: Option<u32>,
 }
 
-/// What a sync entry is: one of the five kinds of item, or a check-in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SyncKind {
-    Project,
-    Task,
-    Event,
-    Note,
-    Habit,
-    Checkin,
-}
-
-impl SyncKind {
-    fn item_kind(self) -> Option<Kind> {
-        Some(match self {
-            SyncKind::Project => Kind::Project,
-            SyncKind::Task => Kind::Task,
-            SyncKind::Event => Kind::Event,
-            SyncKind::Note => Kind::Note,
-            SyncKind::Habit => Kind::Habit,
-            SyncKind::Checkin => return None,
-        })
-    }
-}
-
 /// The `fields` of a check-in mutation (`kind: checkin`, `op: update`);
 /// `item_id` is the check-in's id, a UUIDv5 of `{habit_id}/{day}` in the
 /// namespace `1c4e7b2a-9f30-4d61-8a5e-0b7c2d94e613`. Deletes need no fields.
@@ -131,19 +107,6 @@ pub struct CheckinFields {
     pub state: CheckinState,
     pub amount: Option<u32>,
     pub note: Option<String>,
-}
-
-impl From<Entity> for SyncKind {
-    fn from(e: Entity) -> Self {
-        match e {
-            Entity::Item(Kind::Project) => SyncKind::Project,
-            Entity::Item(Kind::Task) => SyncKind::Task,
-            Entity::Item(Kind::Event) => SyncKind::Event,
-            Entity::Item(Kind::Note) => SyncKind::Note,
-            Entity::Item(Kind::Habit) => SyncKind::Habit,
-            Entity::Checkin => SyncKind::Checkin,
-        }
-    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -241,7 +204,7 @@ pub async fn pull(
             }
             Some(Synced::Checkin(c)) => checkins.push(CheckinView::from(c.clone())),
             // On a full sync the device starts empty: tombstones are noise.
-            None if !reset => deleted.push(Deleted { id: change.item_id, kind: change.kind.into() }),
+            None if !reset => deleted.push(Deleted { id: change.item_id, kind: change.kind }),
             None => {}
         }
     }

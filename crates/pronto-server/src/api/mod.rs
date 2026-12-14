@@ -7,6 +7,7 @@
 mod account;
 mod admin;
 mod auth;
+mod checkins;
 mod etag;
 mod habits;
 mod items;
@@ -126,7 +127,7 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(items::projects::get, items::projects::update, items::projects::delete))
         .routes(routes!(lists::list_tasks, items::tasks::create))
         .routes(routes!(repeating::occurrences))
-        .routes(routes!(repeating::checkins))
+        .routes(routes!(checkins::list_for_task))
         .routes(routes!(items::tasks::get, items::tasks::update, items::tasks::delete))
         .routes(routes!(lists::list_events, items::events::create))
         .routes(routes!(items::events::get, items::events::update, items::events::delete))
@@ -134,7 +135,7 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(items::notes::get, items::notes::update, items::notes::delete))
         .routes(routes!(lists::list_habits, items::habits::create))
         .routes(routes!(habits::due))
-        .routes(routes!(habits::checkins))
+        .routes(routes!(checkins::list_for_habit))
         .routes(routes!(habits::set_checkin, habits::delete_checkin))
         .routes(routes!(habits::stats))
         .routes(routes!(items::habits::get, items::habits::update, items::habits::delete))

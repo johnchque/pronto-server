@@ -51,6 +51,10 @@ pub struct Rule {
     pub by_day: Vec<(Option<i8>, Weekday)>,
     pub by_month_day: Vec<i8>,
     pub by_month: Vec<i8>,
+    /// Which of each period's matching days to keep, by position (`-1`: the
+    /// last), e.g. the last weekday of the month:
+    /// `FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`.
+    pub by_set_pos: Vec<i16>,
     pub week_start: Weekday,
 }
 
@@ -122,6 +126,7 @@ impl FromStr for Rule {
             by_day: Vec::new(),
             by_month_day: Vec::new(),
             by_month: Vec::new(),
+            by_set_pos: Vec::new(),
             week_start: Weekday::Monday,
         };
         let mut seen = BTreeSet::new();
@@ -190,6 +195,15 @@ impl FromStr for Rule {
                         rule.by_month.push(month);
                     }
                 }
+                "BYSETPOS" => {
+                    for item in value.split(',') {
+                        let pos: i16 = number("BYSETPOS", item.trim_start_matches('+'))?;
+                        if pos == 0 || !(-366..=366).contains(&pos) {
+                            return err(format!("BYSETPOS: {item} must be 1 to 366 or -1 to -366"));
+                        }
+                        rule.by_set_pos.push(pos);
+                    }
+                }
                 other => return err(format!("{other} isn't supported")),
             }
         }
@@ -208,9 +222,17 @@ impl FromStr for Rule {
             }
             _ => {}
         }
+        if !rule.by_set_pos.is_empty()
+            && rule.by_day.is_empty()
+            && rule.by_month_day.is_empty()
+            && rule.by_month.is_empty()
+        {
+            return err("BYSETPOS needs BYDAY, BYMONTHDAY or BYMONTH to pick from");
+        }
         rule.by_day.dedup();
         rule.by_month_day.dedup();
         rule.by_month.dedup();
+        rule.by_set_pos.dedup();
         Ok(rule)
     }
 }
@@ -250,6 +272,9 @@ impl fmt::Display for Rule {
                 self.by_day.iter().map(|(n, d)| format!("{}{}", n.map_or(String::new(), |n| n.to_string()), code(*d)));
             write!(f, ";BYDAY={}", join(days.collect()))?;
         }
+        if !self.by_set_pos.is_empty() {
+            write!(f, ";BYSETPOS={}", join(self.by_set_pos.iter().map(i16::to_string).collect()))?;
+        }
         if self.week_start != Weekday::Monday {
             write!(f, ";WKST={}", code(self.week_start))?;
         }
@@ -285,7 +310,29 @@ impl Rule {
     /// doesn't match, e.g. a Tuesday start of `BYDAY=MO`; calendars do, but a
     /// habit shouldn't be due that day.)
     pub fn admits(&self, start: Date) -> bool {
-        self.period_days(start, 0).is_some_and(|days| days.contains(&start))
+        self.period_set(start, 0).is_some_and(|days| days.contains(&start))
+    }
+
+    /// The days of one period, in order, after `BYSETPOS`.
+    fn period_set(&self, start: Date, period: i64) -> Option<Vec<Date>> {
+        let mut days = self.period_days(start, period)?;
+        days.sort_unstable();
+        days.dedup();
+        if self.by_set_pos.is_empty() {
+            return Some(days);
+        }
+        let len = i64::try_from(days.len()).ok()?;
+        let mut picked: Vec<Date> = self
+            .by_set_pos
+            .iter()
+            .filter_map(|&pos| {
+                let i = if pos > 0 { i64::from(pos) - 1 } else { len + i64::from(pos) };
+                usize::try_from(i).ok().and_then(|i| days.get(i)).copied()
+            })
+            .collect();
+        picked.sort_unstable();
+        picked.dedup();
+        Some(picked)
     }
 
     /// Whether `day` (in the start's month) passes `BYMONTH`.
@@ -409,7 +456,7 @@ impl Iterator for Occurrences<'_> {
                     self.done = true;
                     return None;
                 }
-                let Some(days) = self.rule.period_days(self.start.date(), self.period) else {
+                let Some(days) = self.rule.period_set(self.start.date(), self.period) else {
                     self.done = true;
                     return None;
                 };
@@ -451,6 +498,31 @@ mod tests {
         let r = rule(r);
         let until = r.until_in(|ts| jiff::tz::Offset::UTC.to_datetime(ts));
         r.occurrences(dt(start), until).take(n).map(|d| d.date().to_string()).collect()
+    }
+
+    #[test]
+    fn picks_by_position_in_the_set() {
+        // RFC 5545: the third Tuesday, Wednesday or Thursday of the month.
+        assert_eq!(
+            first("FREQ=MONTHLY;COUNT=3;BYDAY=TU,WE,TH;BYSETPOS=3", "1997-09-04T09:00", 5),
+            ["1997-09-04", "1997-10-07", "1997-11-06"]
+        );
+        // RFC 5545: the second-to-last weekday of the month.
+        assert_eq!(
+            first("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-2", "1997-09-29T09:00", 7),
+            ["1997-09-29", "1997-10-30", "1997-11-27", "1997-12-30", "1998-01-29", "1998-02-26", "1998-03-30"]
+        );
+        // The last weekday of the month (Google and Outlook write this).
+        let last = "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1";
+        assert_eq!(first(last, "2026-12-31T17:00", 3), ["2026-12-31", "2027-01-29", "2027-02-26"]);
+        assert!(rule(last).admits("2026-12-31".parse().unwrap()));
+        assert!(!rule(last).admits("2026-12-30".parse().unwrap()));
+        assert_eq!(
+            rule("freq=monthly;byday=mo,fr;bysetpos=+1,-1").to_string(),
+            "FREQ=MONTHLY;BYDAY=MO,FR;BYSETPOS=1,-1"
+        );
+        assert!("FREQ=MONTHLY;BYSETPOS=1".parse::<Rule>().is_err(), "nothing to pick from");
+        assert!("FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0".parse::<Rule>().is_err());
     }
 
     #[test]

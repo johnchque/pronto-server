@@ -14,6 +14,7 @@ use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
+pub use crate::model::{CheckinState, SyncKind};
 use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
 
 use super::Item;
@@ -36,58 +37,9 @@ pub struct Change {
     /// The item's id, or the check-in's.
     pub item_id: Uuid,
     pub seq: i64,
-    pub kind: Entity,
+    pub kind: SyncKind,
     /// Gone from this space: deleted, or moved to another space.
     pub removed: bool,
-}
-
-/// What a change-log entry is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Entity {
-    Item(Kind),
-    Checkin,
-}
-
-impl Entity {
-    fn as_str(self) -> &'static str {
-        match self {
-            Entity::Item(kind) => kind.as_str(),
-            Entity::Checkin => "checkin",
-        }
-    }
-
-    fn parse(s: &str) -> Option<Self> {
-        if s == "checkin" { Some(Entity::Checkin) } else { s.parse().ok().map(Entity::Item) }
-    }
-}
-
-/// Done or skipped, for a check-in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CheckinState {
-    Done,
-    Skipped,
-}
-
-impl CheckinState {
-    fn as_str(self) -> &'static str {
-        match self {
-            CheckinState::Done => "done",
-            CheckinState::Skipped => "skipped",
-        }
-    }
-}
-
-impl TryFrom<String> for CheckinState {
-    type Error = String;
-
-    fn try_from(s: String) -> Result<Self, String> {
-        match s.as_str() {
-            "done" => Ok(CheckinState::Done),
-            "skipped" => Ok(CheckinState::Skipped),
-            _ => Err(format!("unknown check-in state {s:?}")),
-        }
-    }
 }
 
 /// One record per item and day: a repeating task's completion or skip (and
@@ -199,7 +151,7 @@ impl Store {
     pub async fn save(&self, item: &Item, fields: &[&str], clock: &Hlc, checkins: &[Checkin]) -> sqlx::Result<Item> {
         let mut tx = self.begin_write().await?;
         let version = upsert_row(&mut tx, item).await?;
-        log_change(&mut tx, item.id, item.space_id, Entity::Item(item.kind), State::Present).await?;
+        log_change(&mut tx, item.id, item.space_id, SyncKind::from(item.kind), State::Present).await?;
         for c in checkins {
             write_checkin(&mut tx, c, item.space_id).await?;
         }
@@ -315,7 +267,7 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         for (id, space_id) in checkins {
-            log_change(&mut tx, id, space_id, Entity::Checkin, State::Deleted).await?;
+            log_change(&mut tx, id, space_id, SyncKind::Checkin, State::Deleted).await?;
         }
         let removed: Vec<(Uuid, Uuid, String)> =
             sqlx::query_as("DELETE FROM items WHERE id = ANY($1) RETURNING id, space_id, kind")
@@ -323,7 +275,7 @@ impl Store {
                 .fetch_all(&mut *tx)
                 .await?;
         for (id, space_id, kind) in removed {
-            if let Some(kind) = Entity::parse(&kind) {
+            if let Ok(kind) = kind.parse::<SyncKind>() {
                 log_change(&mut tx, id, space_id, kind, State::Deleted).await?;
             }
         }
@@ -346,7 +298,7 @@ impl Store {
         .await?;
         let mut froms = Vec::new();
         for (id, from, kind) in moved {
-            if let Some(kind) = Entity::parse(&kind) {
+            if let Ok(kind) = kind.parse::<SyncKind>() {
                 log_change(&mut tx, id, from, kind, State::Moved).await?;
                 log_change(&mut tx, id, space, kind, State::Present).await?;
                 froms.push((id, from));
@@ -357,8 +309,8 @@ impl Store {
             let checkins: Vec<Uuid> =
                 sqlx::query_scalar("SELECT id FROM checkins WHERE item_id = $1").bind(item).fetch_all(&mut *tx).await?;
             for id in checkins {
-                log_change(&mut tx, id, from, Entity::Checkin, State::Moved).await?;
-                log_change(&mut tx, id, space, Entity::Checkin, State::Present).await?;
+                log_change(&mut tx, id, from, SyncKind::Checkin, State::Moved).await?;
+                log_change(&mut tx, id, space, SyncKind::Checkin, State::Present).await?;
             }
         }
         tx.commit().await
@@ -376,7 +328,7 @@ impl Store {
     pub async fn delete_checkin(&self, id: Uuid, space_id: Uuid) -> sqlx::Result<()> {
         let mut tx = self.begin_write().await?;
         sqlx::query("DELETE FROM checkins WHERE id = $1").bind(id).execute(&mut *tx).await?;
-        log_change(&mut tx, id, space_id, Entity::Checkin, State::Deleted).await?;
+        log_change(&mut tx, id, space_id, SyncKind::Checkin, State::Deleted).await?;
         tx.commit().await
     }
 
@@ -500,7 +452,7 @@ impl Store {
         Ok(rows
             .into_iter()
             .filter_map(|(item_id, seq, kind, removed)| {
-                Some(Change { item_id, seq, kind: Entity::parse(&kind)?, removed })
+                Some(Change { item_id, seq, kind: kind.parse::<SyncKind>().ok()?, removed })
             })
             .collect())
     }
@@ -606,7 +558,7 @@ async fn log_change(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     space_id: Uuid,
-    kind: Entity,
+    kind: SyncKind,
     state: State,
 ) -> sqlx::Result<()> {
     sqlx::query(
@@ -642,7 +594,7 @@ async fn write_checkin(tx: &mut Transaction<'_, Postgres>, c: &Checkin, space_id
     .bind(&c.clock)
     .execute(&mut **tx)
     .await?;
-    log_change(tx, c.id, space_id, Entity::Checkin, State::Present).await
+    log_change(tx, c.id, space_id, SyncKind::Checkin, State::Present).await
 }
 
 /// Every item column, from `items i`.

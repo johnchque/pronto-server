@@ -202,7 +202,7 @@ pub struct Due {
 /// The rules' view of a habit; `None` if its stored schedule can't be read.
 fn definition(habit: &Item) -> Option<HabitDef> {
     let schedule = match (&habit.repeat, habit.times, habit.period) {
-        (Some(rule), ..) => Schedule::Days(rule.parse().ok()?),
+        (Some(_), ..) => Schedule::Days(habit.rule()?),
         (None, Some(times), Some(period)) => Schedule::Times(times, period),
         _ => return None,
     };

@@ -14,6 +14,9 @@ pub mod habits;
 pub mod hlc;
 pub mod patch;
 pub mod repeat;
+mod rules;
+
+use rules::Write;
 pub mod settings;
 pub mod store;
 pub mod streaks;
@@ -32,7 +35,7 @@ use hlc::{Clock, Hlc};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use patch::{FIELDS, ItemPatch, clean_title};
-use store::{Checkin, CheckinState};
+use store::Checkin;
 use store::{Filter, Hit, Link, Store};
 
 /// One project, task, event or note. Fields that don't apply to the item's
@@ -96,6 +99,20 @@ pub struct Item {
 }
 
 impl Item {
+    /// The item's recurrence rule, if it has one that can be followed. Rules
+    /// are checked on every write; one saved before that (M12) that can't be
+    /// read is logged and the item treated as not repeating, everywhere.
+    pub fn rule(&self) -> Option<Rule> {
+        let text = self.repeat.as_deref()?;
+        match text.parse() {
+            Ok(rule) => Some(rule),
+            Err(e) => {
+                tracing::warn!(item = %self.id, rule = text, "stored rule can't be followed: {e}");
+                None
+            }
+        }
+    }
+
     /// A new, empty item of `kind` in `space_id`.
     pub(crate) fn new(id: Uuid, kind: Kind, space_id: Uuid) -> Self {
         Self {
@@ -139,40 +156,8 @@ impl Item {
     }
 }
 
-/// The shape of a habit, after a patch was applied: exactly one schedule
-/// (`repeat`, or `times` per `period`; a new habit without one is daily), a
-/// first day (default: today, UTC; apps send the user's), a unit only with a
-/// goal.
-fn habit_rules(item: &mut Item, creating: bool) -> Result<()> {
-    if item.kind != Kind::Habit {
-        return Ok(());
-    }
-    let invalid = |message: &str| Err(ContentError::invalid("invalid_habit", message.to_owned()));
-    if item.times.is_some() != item.period.is_some() {
-        return invalid("`times` and `period` go together: e.g. `times: 3, period: week`.");
-    }
-    match (item.repeat.is_some(), item.times.is_some()) {
-        (true, true) => {
-            return invalid("A habit has one schedule: `repeat`, or `times` per `period`. Clear the other.");
-        }
-        (false, false) if creating => item.repeat = Some("FREQ=DAILY".into()),
-        (false, false) => return invalid("A habit needs a schedule: `repeat`, or `times` per `period`."),
-        _ => {}
-    }
-    if item.period == Some(Period::Week) && item.times.is_some_and(|t| t > 7) {
-        return invalid("At most 7 times a week.");
-    }
-    if item.goal.is_none() {
-        item.unit = None;
-    }
-    if item.starts_on.is_none() {
-        item.starts_on = Some(today_utc());
-    }
-    Ok(())
-}
-
 /// Today in UTC.
-fn today_utc() -> Date {
+pub(crate) fn today_utc() -> Date {
     TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
@@ -302,180 +287,10 @@ impl Content {
             }
         }
         patch::apply(&mut item, &patch)?;
-        if kind == Kind::Event && item.start.is_none() {
-            return Err(ContentError::invalid("start_required", "Events need a `start`."));
-        }
-        if let Some(series) = patch.series_id {
-            self.attach_override(&mut item, series, patch.occurrence).await?;
-        }
-        habit_rules(&mut item, true)?;
-        let checkin = self.repeat_rules(&mut item, &patch, at, None, true).await?;
+        let checkin = self.kind_rules(&mut item, &patch, Write::Create, at, None).await?;
         let item = self.store.save(&item, FIELDS, at, checkin.as_slice()).await?;
         self.notify(Changed::Space(space_id));
         Ok(item)
-    }
-
-    /// Make `item` (a new event) the override of one occurrence of `series`.
-    async fn attach_override(&self, item: &mut Item, series: Uuid, occurrence: Option<When>) -> Result<()> {
-        let invalid = |message: &str| ContentError::invalid("invalid_override", message.to_owned());
-        if item.kind != Kind::Event {
-            return Err(ContentError::invalid("field_not_allowed", "`series_id` is for events."));
-        }
-        let occurrence =
-            occurrence.ok_or_else(|| invalid("An override needs `occurrence`: the original start it replaces."))?;
-        let series = self
-            .store
-            .get(series, false)
-            .await?
-            .filter(|s| s.kind == Kind::Event && s.space_id == item.space_id && s.series_id.is_none())
-            .ok_or_else(|| invalid("`series_id` must be a repeating event in the same space."))?;
-        let (Some(rule), Some(start)) = (series.repeat.as_deref(), series.start) else {
-            return Err(invalid("`series_id` must be a repeating event in the same space."));
-        };
-        let rule: Rule = rule.parse().map_err(|e| {
-            ContentError::invalid("invalid_override", format!("The series' `repeat` can't be followed ({e})."))
-        })?;
-        let tz = series.timezone.as_deref().and_then(|t| TimeZone::get(t).ok());
-        if !repeat::is_occurrence(start, &rule, tz.as_ref(), occurrence) {
-            return Err(invalid("`occurrence` isn't one of the series' occurrences."));
-        }
-        if item.repeat.is_some() || !item.skip.is_empty() {
-            return Err(invalid("An override is one occurrence: it can't repeat or skip."));
-        }
-        item.series_id = Some(series.id);
-        item.occurrence = Some(occurrence);
-        Ok(())
-    }
-
-    /// The rules for repeating items, after a patch was applied to `item`:
-    ///
-    /// - A repeating task needs a date; `occurrence` tracks the rule date it
-    ///   stands for (re-anchored when `repeat` changes).
-    /// - Completing (`done`) or skipping (`cancelled`) it records a check-in
-    ///   and moves it to the next occurrence, still `todo`; when the rule has
-    ///   ended, it stays completed. A check-in that already exists (another
-    ///   device completed the same occurrence) changes nothing; one for a past
-    ///   occurrence is recorded without moving the task.
-    ///
-    /// Returns the check-in to save with the item.
-    async fn repeat_rules(
-        &self,
-        item: &mut Item,
-        patch: &ItemPatch,
-        at: &Hlc,
-        by: Option<Uuid>,
-        creating: bool,
-    ) -> Result<Option<Checkin>> {
-        if item.kind == Kind::Event {
-            if !creating && (patch.series_id.is_some() || patch.occurrence.is_some()) {
-                return Err(ContentError::invalid(
-                    "invalid_override",
-                    "An override stays tied to its occurrence: delete it and create a new one.",
-                ));
-            }
-            if item.series_id.is_some() && (item.repeat.is_some() || !item.skip.is_empty()) {
-                return Err(ContentError::invalid(
-                    "invalid_override",
-                    "An override is one occurrence: it can't repeat or skip.",
-                ));
-            }
-            return Ok(None);
-        }
-        if item.kind != Kind::Task {
-            if patch.occurrence.is_some() || patch.series_id.is_some() {
-                return Err(ContentError::invalid(
-                    "field_not_allowed",
-                    "`occurrence` and `series_id` are for tasks and events.",
-                ));
-            }
-            return Ok(None);
-        }
-        if patch.series_id.is_some() {
-            return Err(ContentError::invalid("field_not_allowed", "`series_id` is for events."));
-        }
-        let completing = matches!(patch.status, Some(Some(Status::Done | Status::Cancelled)));
-        let Some(rule_text) = item.repeat.clone() else {
-            item.occurrence = None;
-            item.repeat_from = None;
-            if patch.occurrence.is_some() {
-                return Err(ContentError::invalid("not_repeating", "`occurrence` is for repeating tasks."));
-            }
-            return Ok(None);
-        };
-        let date = item.scheduled.or(item.due).ok_or_else(|| {
-            ContentError::invalid("repeat_needs_date", "A repeating task needs a date (`scheduled` or `due`).")
-        })?;
-        if patch.repeat.is_some() || item.occurrence.is_none() {
-            item.occurrence = Some(date);
-        }
-        if patch.occurrence.is_some() && !completing {
-            return Err(ContentError::invalid(
-                "occurrence_needs_status",
-                "`occurrence` names the occurrence you complete: send it with `status`.",
-            ));
-        }
-        if !completing {
-            return Ok(None);
-        }
-        let reopen = |item: &mut Item| {
-            item.status = Some(Status::Todo);
-            item.completed = None;
-        };
-        let current = item.occurrence.unwrap_or(date);
-        let target = patch.occurrence.unwrap_or(current);
-        let day = repeat::to_civil(target, None).date();
-        if self.store.checkin_exists(item.id, day).await? {
-            reopen(item);
-            return Ok(None);
-        }
-        let recorded_at =
-            Timestamp::from_millisecond(i64::try_from(at.ms).unwrap_or(i64::MAX)).unwrap_or_else(|_| Timestamp::now());
-        let checkin = Checkin {
-            id: Checkin::id_for(item.id, day),
-            item_id: item.id,
-            day,
-            state: if patch.status == Some(Some(Status::Done)) { CheckinState::Done } else { CheckinState::Skipped },
-            amount: None,
-            note: None,
-            by_user: by,
-            at: recorded_at,
-            clock: at.to_string(),
-        };
-        if day != repeat::to_civil(current, None).date() {
-            // A past occurrence: remember it, the task stays where it is.
-            reopen(item);
-            return Ok(Some(checkin));
-        }
-        // Rules saved before M12 were barely checked: ask for a valid one.
-        let mut rule: Rule = rule_text.parse().map_err(|e| {
-            ContentError::invalid(
-                "invalid_repeat",
-                format!("This task's `repeat` can't be followed ({e}): set a new one."),
-            )
-        })?;
-        let tz = match by {
-            Some(user) => self.settings(user).await?.timezone.and_then(|t| TimeZone::get(&t).ok()),
-            None => None,
-        };
-        let completed_on = repeat::today(&tz.unwrap_or(TimeZone::UTC), recorded_at);
-        let from_completion = item.repeat_from == Some(RepeatFrom::Completion);
-        if let Some(next) = repeat::next_for_task(current, &rule, from_completion, completed_on) {
-            let days = repeat::days_between(current, next);
-            if item.scheduled.is_some() {
-                item.scheduled = Some(next);
-                item.due = item.due.and_then(|d| repeat::shift_days(d, days));
-            } else {
-                item.due = Some(next);
-            }
-            item.occurrence = Some(next);
-            // COUNT counts from the current occurrence: one used up.
-            if let Some(count) = rule.count {
-                rule.count = Some(count.saturating_sub(1).max(1));
-                item.repeat = Some(rule.to_string());
-            }
-            reopen(item);
-        }
-        Ok(Some(checkin))
     }
 
     /// Apply `patch`. With `if_match`, fails with [`ContentError::Conflict`]
@@ -535,12 +350,13 @@ impl Content {
             self.check_parent(parent_id, item.space_id, Some(id)).await?;
         }
         patch::apply(&mut item, &patch)?;
-        if item.kind == Kind::Event && item.start.is_none() {
-            return Err(ContentError::invalid("start_required", "Events need a `start`."));
-        }
-        habit_rules(&mut item, false)?;
-        let checkin = self.repeat_rules(&mut item, &patch, at, by, false).await?;
+        let rule_before = item.repeat.clone();
+        let checkin = self.kind_rules(&mut item, &patch, Write::Update, at, by).await?;
         let mut fields = patch.fields();
+        // The rules rewrote the rule (its `UNTIL`, or `COUNT` on completion).
+        if item.repeat != rule_before && !fields.contains(&"repeat") {
+            fields.push("repeat");
+        }
         if checkin.is_some() {
             // Completing moved the task: its dates and rule were written too.
             for f in ["due", "scheduled", "repeat", "completed"] {
@@ -647,11 +463,7 @@ impl Content {
         let overridden = self.store.overridden(&series).await?;
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            let (Some(rule), Some(start), None) = (item.repeat.as_deref(), item.start, item.series_id) else {
-                out.push(item);
-                continue;
-            };
-            let Ok(rule) = rule.parse::<Rule>() else {
+            let (Some(rule), Some(start), None) = (item.rule(), item.start, item.series_id) else {
                 out.push(item);
                 continue;
             };
@@ -698,8 +510,7 @@ impl Content {
     /// The next occurrences of a repeating task from its current one, up to
     /// `to`, at most `limit`.
     pub fn task_occurrences(&self, task: &Item, to: Date, limit: usize) -> Vec<When> {
-        let (Some(rule), Some(current)) = (task.repeat.as_deref(), task.occurrence) else { return Vec::new() };
-        let Ok(rule) = rule.parse::<Rule>() else { return Vec::new() };
+        let (Some(rule), Some(current)) = (task.rule(), task.occurrence) else { return Vec::new() };
         let from = repeat::to_civil(current, None);
         let to = to.to_datetime(jiff::civil::Time::MAX);
         repeat::occurrences(current, &rule, None, from, to).into_iter().take(limit).collect()

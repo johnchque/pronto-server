@@ -1,6 +1,6 @@
 # M14: Consistency and standards alignment
 
-**Status:** planned (Dec 2026). To do **before M15** (calendars), which
+**Status:** in progress (Dec 2026). To do **before M15** (calendars), which
 builds on it. Breaking changes for apps are accepted: they are made once,
 together, and listed in CLIENT_GUIDE's *Changes*.
 
@@ -28,17 +28,18 @@ per-field sync, and keeps `RRULE` as a string, which every calendar reads.
 
 ## Part A: internal consistency (no API change)
 
-1. **One way to declare keyword enums.** `Theme`, `WeekStart`,
+1. ✓ **One way to declare keyword enums.** `Theme`, `WeekStart`,
    `CheckinState` and `Role` move onto `keyword_enum!`; same parsing for all.
-2. **Rules per kind.** Split `repeat_rules`, `habit_rules` and
+2. ✓ **Rules per kind** (`content/rules.rs`). Split `repeat_rules`, `habit_rules` and
    `attach_override` into `task_rules`, `event_rules`, `habit_rules`, called
    from one place in create and update.
-3. **One check-in list handler**, generic over the kind (tasks and habits).
-4. **One "kind" enum for the change log and the API.** Drop `SyncKind`;
-   `Entity` gets the serde and schema derives.
-5. **One answer for a stored rule that can't be read:** a shared helper that
+3. ✓ **One check-in list handler** (`api/checkins.rs`), generic over the kind (tasks and habits).
+4. ✓ **One "kind" enum for the change log and the API:** `model::SyncKind`
+   (`Entity` is gone).
+5. ✓ **One answer for a stored rule that can't be read:** `Item::rule()`
    logs a warning and treats the item as not repeating, everywhere.
-6. **Settings clocks like item clocks:** a `setting_clocks (user_id, field,
+6. **Settings clocks like item clocks** (in phase 3's migration, so the
+   schema changes once): a `setting_clocks (user_id, field,
    clock)` table instead of a `*_clock` column per setting.
 
 ## Part B: the time model (breaking)
@@ -138,9 +139,11 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
 
 ## Phases
 
-1. **Part A** (internal; the 176 tests are the safety net).
-2. **Rule engine:** `BYSETPOS`, `RDATE`, `UNTIL` normalisation, unit-tested
-   against RFC 5545 examples.
+1. ✓ **Part A** (internal; the 176 tests are the safety net). Item 6 moves
+   into phase 3's migration.
+2. ✓ **Rule engine:** `BYSETPOS` (tested against RFC 5545's examples) and
+   `UNTIL` normalisation on every write. `RDATE` comes with its field
+   (`recurrence_dates`) in phase 3.
 3. **Parts B and C** with the migration, API, sync, lists, habits rules and
    tests in one change; spec refreshed.
 4. **Vault format** and import/export (old property names still read).
@@ -150,17 +153,12 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
    end-date conversion, `uid`, `RDATE`).
 6. **Android app** updated from the *Changes* entry.
 
-## Decisions to confirm before phase 3
+## Decisions (confirmed 14 Dec 2026)
 
-1. **`duration` instead of `end` for events** (recommended: what JSCalendar
-   and the Google Calendar API's all-day handling push towards, and it
-   removes the inclusive/exclusive bug class). Alternative: keep `end`, made
-   exclusive like iCal.
-2. **Names:** `recurrence_rule`, `recurrence_id`, `excluded_recurrence_ids`,
-   `recurrence_dates` (JSCalendar-style, recommended) or iCal's short names
-   (`rrule`, `exdates`, `rdates`).
-3. **Query parameter `time_zone`** instead of `tz` (recommended, for one
-   name everywhere).
+1. **Events have `duration`, not `end`.**
+2. **JSCalendar-style names:** `recurrence_rule`, `recurrence_id`,
+   `recurrence_from`, `excluded_recurrence_ids`, `recurrence_dates`.
+3. **The query parameter is `time_zone`** (was `tz`).
 
 ## Sources
 

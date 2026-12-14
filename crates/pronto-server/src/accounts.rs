@@ -1,11 +1,12 @@
 //! Account queries: users, devices, spaces.
 
 use jiff::{SignedDuration, Timestamp};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth;
+use crate::model::keyword_enum;
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct User {
@@ -33,8 +34,7 @@ pub struct Device {
 }
 
 /// What a member may do in a space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     /// Everything, plus managing members and the space itself.
     Owner,
@@ -44,32 +44,13 @@ pub enum Role {
     Contributor,
 }
 
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::Owner => "owner",
-            Role::Editor => "editor",
-            Role::Contributor => "contributor",
-        }
-    }
+keyword_enum!("What a member may do in a space." Role { Owner => "owner", Editor => "editor", Contributor => "contributor" });
 
+impl Role {
     /// Delete items, or move them out of the space (which removes them for
     /// everyone else in it).
     pub fn can_delete(self) -> bool {
         self != Role::Contributor
-    }
-}
-
-impl TryFrom<String> for Role {
-    type Error = String;
-
-    fn try_from(s: String) -> Result<Self, String> {
-        match s.as_str() {
-            "owner" => Ok(Role::Owner),
-            "editor" => Ok(Role::Editor),
-            "contributor" => Ok(Role::Contributor),
-            _ => Err(format!("unknown role {s:?}")),
-        }
     }
 }
 
