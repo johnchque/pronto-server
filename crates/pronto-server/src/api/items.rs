@@ -23,7 +23,12 @@ use crate::content::patch::ItemPatch;
 use crate::error::{ApiError, ApiResult};
 
 /// The item `id` of kind `R`, if the user may access it.
-async fn accessible<R: Resource>(state: &AppState, auth: &AuthUser, id: Uuid, with_body: bool) -> ApiResult<Item> {
+pub(super) async fn accessible<R: Resource>(
+    state: &AppState,
+    auth: &AuthUser,
+    id: Uuid,
+    with_body: bool,
+) -> ApiResult<Item> {
     let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     let item = state.content.get(id, with_body).await?.ok_or_else(ApiError::not_found)?;
     if item.kind != R::KIND || !spaces.iter().any(|s| s.id == item.space_id) {
@@ -95,7 +100,7 @@ async fn update_one<R: Resource>(
     let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     check_move(&spaces, &current, &patch)?;
     let if_match = etag_header(headers, header::IF_MATCH);
-    let item = state.content.update(id, patch, if_match.as_deref()).await?;
+    let item = state.content.update(id, patch, if_match.as_deref(), auth.user.id).await?;
     Ok(respond::<R>(StatusCode::OK, item))
 }
 

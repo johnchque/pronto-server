@@ -27,7 +27,7 @@ use crate::model::Kind;
 
 use super::hlc::Hlc;
 use super::patch::ItemPatch;
-use super::store::Change;
+use super::store::{Change, Checkin, Entity};
 use super::{Content, ContentError, Item, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,12 +87,19 @@ impl Outcome {
     }
 }
 
+/// What a change in the log is about, in its current state.
+pub enum Synced {
+    Item(Box<Item>),
+    Checkin(Checkin),
+}
+
 impl Content {
     /// Apply one pushed mutation from `device`. `spaces` are the spaces the
     /// user may write to. Errors are only returned for server failures, in
     /// which case nothing is recorded and the device should retry.
     pub async fn apply_mutation(
         &self,
+        user: Uuid,
         device_id: Uuid,
         device_name: &str,
         spaces: &[Uuid],
@@ -103,7 +110,7 @@ impl Content {
             return Ok(Outcome::status(Status::Duplicate));
         }
         let at = self.clock.receive(&m.at);
-        let outcome = match self.apply(device_name, spaces, &m, &at).await {
+        let outcome = match self.apply(user, device_name, spaces, &m, &at).await {
             Ok(outcome) => outcome,
             Err(ContentError::Internal(e)) => return Err(e),
             Err(error) => Outcome { error: Some(error), ..Outcome::status(Status::Rejected) },
@@ -112,7 +119,7 @@ impl Content {
         Ok(outcome)
     }
 
-    async fn apply(&self, device_name: &str, spaces: &[Uuid], m: &Mutation, at: &Hlc) -> Result<Outcome> {
+    async fn apply(&self, user: Uuid, device_name: &str, spaces: &[Uuid], m: &Mutation, at: &Hlc) -> Result<Outcome> {
         if self.store.is_deleted(m.item_id).await? {
             return Ok(Outcome::status(Status::Deleted));
         }
@@ -137,12 +144,12 @@ impl Content {
             (Op::Update, None) => Err(ContentError::NotFound),
             // An update, or a create the server already has (a retry, or the
             // same id created twice): merge field by field.
-            (Op::Update | Op::Create, Some(item)) => self.merge(device_name, &item, m, at).await,
+            (Op::Update | Op::Create, Some(item)) => self.merge(user, device_name, &item, m, at).await,
         }
     }
 
     /// Latest edit wins, per field. Text that loses is kept as a note.
-    async fn merge(&self, device_name: &str, current: &Item, m: &Mutation, at: &Hlc) -> Result<Outcome> {
+    async fn merge(&self, user: Uuid, device_name: &str, current: &Item, m: &Mutation, at: &Hlc) -> Result<Outcome> {
         let clocks = self.store.clocks(current.id).await?;
         let mut patch = m.patch.clone();
         // A field is kept only if this edit is newer than its last write. An
@@ -175,7 +182,7 @@ impl Content {
         let status = if patch.fields().is_empty() {
             Status::Superseded
         } else {
-            self.update_inner(current.id, patch, None, at).await?;
+            self.update_inner(current.id, patch, None, at, Some(user)).await?;
             if ignored.is_empty() { Status::Applied } else { Status::Partial }
         };
 
@@ -207,16 +214,29 @@ impl Content {
 
     /// Changes after `after` in `spaces`, oldest first, with the current
     /// state (including body) of every item that still exists.
-    pub async fn changes_since(&self, after: i64, spaces: &[Uuid], limit: u32) -> Result<Vec<(Change, Option<Item>)>> {
+    pub async fn changes_since(
+        &self,
+        after: i64,
+        spaces: &[Uuid],
+        limit: u32,
+    ) -> Result<Vec<(Change, Option<Synced>)>> {
         let changes = self.store.changes_since(after, spaces, limit).await?;
-        let live: Vec<Uuid> = changes.iter().filter(|c| !c.removed).map(|c| c.item_id).collect();
+        let live = |checkin: bool| -> Vec<Uuid> {
+            changes.iter().filter(|c| !c.removed && (c.kind == Entity::Checkin) == checkin).map(|c| c.item_id).collect()
+        };
         let mut items: std::collections::HashMap<Uuid, Item> =
-            self.store.get_many(&live).await?.into_iter().map(|i| (i.id, i)).collect();
+            self.store.get_many(&live(false)).await?.into_iter().map(|i| (i.id, i)).collect();
+        let mut checkins: std::collections::HashMap<Uuid, Checkin> =
+            self.store.checkins_by_id(&live(true)).await?.into_iter().map(|c| (c.id, c)).collect();
         Ok(changes
             .into_iter()
             .map(|change| {
-                let item = if change.removed { None } else { items.remove(&change.item_id) };
-                (change, item)
+                let synced = match (change.removed, change.kind) {
+                    (true, _) => None,
+                    (false, Entity::Checkin) => checkins.remove(&change.item_id).map(Synced::Checkin),
+                    (false, Entity::Item(_)) => items.remove(&change.item_id).map(|i| Synced::Item(Box::new(i))),
+                };
+                (change, synced)
             })
             .collect())
     }

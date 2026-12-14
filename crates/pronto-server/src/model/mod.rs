@@ -2,6 +2,7 @@
 //! Used by the API, the database and the Markdown format alike.
 
 pub mod duration;
+pub mod recurrence;
 pub mod when;
 
 use std::fmt;
@@ -89,3 +90,15 @@ macro_rules! keyword_enum {
 keyword_enum!(Kind { Project => "project", Task => "task", Event => "event", Note => "note" });
 keyword_enum!(Status { Todo => "todo", Done => "done", Cancelled => "cancelled" });
 keyword_enum!(Priority { Low => "low", Medium => "medium", High => "high", Urgent => "urgent" });
+
+/// What a repeating task's next date counts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RepeatFrom {
+    /// The fixed schedule (`repeat`, an RRULE).
+    #[default]
+    Schedule,
+    /// The day it was last completed (`FREQ` and `INTERVAL` only).
+    Completion,
+}
+
+keyword_enum!(RepeatFrom { Schedule => "schedule", Completion => "completion" });

@@ -303,6 +303,8 @@ pub async fn list_events(
     };
     let mut items = state.content.list(&filter).await?;
     if q.from.is_some() || q.to.is_some() {
+        // A repeating event shows once per occurrence in the range.
+        items = state.content.expand_series(items, q.from, q.to).await?;
         items.retain(|e| dates::event_in_range(e, q.from, q.to, &tz));
     }
     dates::sort_events(&mut items, &tz);

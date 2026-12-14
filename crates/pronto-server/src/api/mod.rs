@@ -10,6 +10,7 @@ mod auth;
 mod etag;
 mod items;
 mod lists;
+mod repeating;
 mod resources;
 mod search;
 mod server;
@@ -122,6 +123,8 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(lists::list_projects, items::projects::create))
         .routes(routes!(items::projects::get, items::projects::update, items::projects::delete))
         .routes(routes!(lists::list_tasks, items::tasks::create))
+        .routes(routes!(repeating::occurrences))
+        .routes(routes!(repeating::checkins))
         .routes(routes!(items::tasks::get, items::tasks::update, items::tasks::delete))
         .routes(routes!(lists::list_events, items::events::create))
         .routes(routes!(items::events::get, items::events::update, items::events::delete))

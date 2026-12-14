@@ -259,3 +259,73 @@ async fn export_and_import_round_trip(pool: PgPool) {
     assert_eq!(all.spaces, 2);
     assert!(everyone.path().join("ana/Inbox/Ana's note.md").exists());
 }
+
+#[sqlx::test]
+async fn repeating_items_and_their_history_round_trip(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
+    let gym = s
+        .post("/api/v1/tasks", Some(&t), json!({ "title": "Gym", "scheduled": "2027-01-04", "repeat": "FREQ=WEEKLY" }))
+        .await
+        .body;
+    let url = format!("/api/v1/tasks/{}", gym["id"].as_str().unwrap());
+    s.patch(&url, &t, json!({ "status": "done" })).await;
+    s.patch(&url, &t, json!({ "status": "cancelled" })).await;
+    let standup = s
+        .post(
+            "/api/v1/events",
+            Some(&t),
+            json!({ "title": "Standup", "start": "2027-01-04T09:00", "repeat": "FREQ=DAILY",
+                    "skip": ["2027-01-05T09:00"] }),
+        )
+        .await
+        .body;
+    let res = s
+        .post(
+            "/api/v1/events",
+            Some(&t),
+            json!({ "title": "Standup moved", "start": "2027-01-06T11:00", "series_id": standup["id"],
+                    "occurrence": "2027-01-06T09:00" }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+
+    let dir = tempfile::tempdir().unwrap();
+    export(&s.pool, dir.path(), Some("john")).await.unwrap();
+    let files = snapshot(dir.path());
+    let gym_file = &files["john/Inbox/Gym.md"];
+    assert!(gym_file.contains("occurrence: 2027-01-18"), "{gym_file}");
+    assert!(gym_file.contains("done:\n- 2027-01-04\nskipped:\n- 2027-01-11"), "{gym_file}");
+    assert!(files["john/Inbox/Standup.md"].contains("skip:\n- 2027-01-05T09:00"));
+    assert!(files["john/Inbox/Standup moved.md"].contains(&format!("series: {}", standup["id"].as_str().unwrap())));
+
+    // Into another account (with new ids): the same week, the same history.
+    let ana = s.signup("ana").await;
+    let mut vault = snapshot(dir.path());
+    vault = vault
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                k.replace("john/", "ana/"),
+                v.replace(gym["id"].as_str().unwrap(), "0193a1f2-0000-7000-8000-000000000001")
+                    .replace(standup["id"].as_str().unwrap(), "0193a1f2-0000-7000-8000-000000000002"),
+            )
+        })
+        .collect();
+    let copy = tempfile::tempdir().unwrap();
+    for (rel, text) in &vault {
+        // Overrides keep their own ids; give them fresh ones too.
+        let text = if rel.ends_with("Standup moved.md") {
+            text.lines().filter(|l| !l.starts_with("id:")).collect::<Vec<_>>().join("\n") + "\n"
+        } else {
+            text.clone()
+        };
+        write(copy.path(), rel, &text);
+    }
+    let report = import(&s.pool, copy.path(), "ana").await.unwrap();
+    assert_eq!((report.created, report.skipped.len()), (3, 0), "{:?} {:?}", report.skipped, report.warnings);
+    let history = s.get("/api/v1/tasks/0193a1f2-0000-7000-8000-000000000001/checkins", &ana).await.body;
+    assert_eq!(history.as_array().unwrap().len(), 2, "{history}");
+    let week = s.get("/api/v1/events?from=2027-01-04&to=2027-01-07", &ana).await.body;
+    let starts: Vec<&str> = week["items"].as_array().unwrap().iter().map(|e| e["start"].as_str().unwrap()).collect();
+    assert_eq!(starts, ["2027-01-04T09:00", "2027-01-06T11:00", "2027-01-07T09:00"]);
+}

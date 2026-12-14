@@ -91,8 +91,8 @@ Four kinds of item, each with its own endpoints and type:
 | Kind | Endpoints | Own fields |
 |---|---|---|
 | Project | `/projects` | `project_id` (parent project, for nesting), `color` (`#RRGGBB`), `sections` (ordered names) |
-| Task | `/tasks` | `project_id`, `parent_id` (subtasks), `section`, `status` (`todo`/`done`/`cancelled`), `priority` (`low`/`medium`/`high`/`urgent`), `due`, `scheduled`, `duration_minutes`, `completed`, `repeat` |
-| Event | `/events` | `project_id`, `section`, `start` (required), `end`, `timezone`, `location`, `repeat` |
+| Task | `/tasks` | `project_id`, `parent_id` (subtasks), `section`, `status` (`todo`/`done`/`cancelled`), `priority` (`low`/`medium`/`high`/`urgent`), `due`, `scheduled`, `duration_minutes`, `completed`, `repeat`, `repeat_from`, `occurrence` |
+| Event | `/events` | `project_id`, `section`, `start` (required), `end`, `timezone`, `location`, `repeat`, `skip`, `series_id`, `occurrence` |
 | Note | `/notes` | `project_id`, `section` |
 
 Every item also has `id` (UUID), `space_id`,
@@ -123,14 +123,73 @@ Keep the form when you edit:
 - `title` is required and at most 500 characters.
 - Events need a `start`.
 - `duration_minutes` is 1–10080 (`invalid_duration`).
-- `repeat` is an iCalendar RRULE like `FREQ=WEEKLY;BYDAY=MO`.
+- `repeat` is an iCalendar RRULE like `FREQ=WEEKLY;BYDAY=MO`
+  (`invalid_repeat` otherwise; see "Repeating tasks and events"). The server
+  stores it in canonical form, so read it back after writing.
+- A repeating task needs `scheduled` or `due` (`repeat_needs_date`).
 - Subtasks' parents must be tasks, and cycles are rejected (`parent_cycle`,
   `project_cycle`).
 - Unknown fields are rejected (`invalid_body`), so a typo never passes
   silently.
 
 **Completing a task:** set `status: "done"`. The server stamps `completed`;
-setting `todo` clears it.
+setting `todo` clears it. A repeating task works differently; see below.
+
+### Repeating tasks and events
+
+`repeat` is an iCalendar RRULE (RFC 5545), the same as Apple and Google
+Calendar use. Supported: `FREQ` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`),
+`INTERVAL`, `COUNT` or `UNTIL`, `BYDAY` (`MO`, `1MO`, `-1FR`), `BYMONTHDAY`
+(`15`, `-1`), `BYMONTH`, `WKST`. Anything else gets `invalid_repeat`.
+The rule runs in the form of the item's date: a date repeats as dates, a
+floating time at that time of day, an absolute time in the event's
+`timezone` (so 09:00 stays 09:00 across daylight saving time).
+
+**A repeating task is one task that moves on.**
+- `occurrence` is the rule date the open task stands for. The server sets
+  it (from `scheduled`, else `due`) and re-anchors it when `repeat` changes.
+- Moving `scheduled`/`due` moves only this occurrence: completing it goes
+  to the next date of the rule, not a week after the moved date.
+- Completing it (`status: "done"`) or skipping it (`status: "cancelled"`)
+  records a **check-in** for that day and moves the task to the next
+  occurrence: it comes back as `status: "todo"`, `completed: null`, with a
+  new `scheduled` (or `due`), and `due` shifted by the same number of days.
+  When the rule has ended (`COUNT`, `UNTIL`), the task stays completed.
+- `repeat_from`: `schedule` (default) follows the rule; `completion` counts
+  from the day it was done, in your `timezone` setting (e.g.
+  `FREQ=DAILY;INTERVAL=3`: three days after you last watered the plants).
+- **Send `occurrence` with the status**, especially from sync:
+  `{"status": "done", "occurrence": "2027-01-04"}`. Two devices completing
+  the same occurrence then move the task on once, not twice. An
+  `occurrence` before the current one records that day without moving the
+  task (a late tick). `occurrence` without `status` gets
+  `occurrence_needs_status`.
+- After completing, show the task the server returns (or the next pull).
+  Offline, you may move it on locally; the pull corrects it.
+- `GET /tasks/{id}/checkins?from&to`: the history, `[{id, item_id, day,
+  state: done|skipped, by_user, at, …}]`, oldest first. A check-in's `id` is
+  derived from the task and day, so it's the same on every device.
+- `GET /tasks/{id}/occurrences?to=<day>&limit=`: the next dates (the current
+  one first), e.g. to draw an "Upcoming" view. A task counted from
+  completion has only its current one.
+
+**A repeating event is a series.**
+- In lists with `from`/`to`, the server **expands** it: one entry per
+  occurrence in the range, all with the series' `id`, each with its own
+  `start`/`end` and `occurrence` (its original start). Without a range, and
+  in sync, you get the series as stored: expand it locally for your
+  calendar the same way.
+- `skip`: original starts of occurrences that don't happen (iCal `EXDATE`).
+  Sending it replaces the list.
+- To change one occurrence, create an **override**: `POST /events` with
+  `series_id` (the series) and `occurrence` (the original start it
+  replaces) plus the event's fields (`start`, `title`, …). Lists show the
+  override instead of that occurrence. It's a normal event you can edit or
+  delete (deleting brings the original back), but its `series_id` and
+  `occurrence` can't change (`invalid_override`). Deleting the series
+  deletes its overrides.
+- To change "this and following", end the series (`UNTIL`) and create a new
+  one.
 
 **Deleting** is final on the server: the item is gone, and devices learn
 about it from `deleted` in their next pull. Deleting a project deletes
@@ -194,7 +253,7 @@ its own (`400 move_with_parent`) unless the same change sets `project_id` or
 | `status`, `priority` | tasks | |
 | `tag` | all | case-insensitive, `#` optional |
 | `date_from`, `date_to` | tasks | by the task's date; undated tasks excluded |
-| `from`, `to` | events | events covering any day in the range |
+| `from`, `to` | events | events covering any day in the range; repeating events once per occurrence |
 | `tz` | tasks, events | IANA zone (`Europe/Berlin`). Without it: your `timezone` setting, else UTC. **Send the zone your screens use**, so a traveller's phone and the server agree |
 | `sort` | tasks: `date` (default), `priority`, `created`, `title`; notes: `title`, `updated` | |
 | `include=body` | all | add Markdown bodies |
@@ -303,8 +362,9 @@ Three endpoints:
      pages continue it). This happens on first sync, when your spaces
      changed, after the server's database was restored, or when your cursor
      is older than the server keeps delete markers (180 days by default).
-   - Upsert every item in `changed` (pick the type by `kind`), and remove
-     every id in `deleted`.
+   - Upsert every item in `changed` (pick the type by `kind`), upsert every
+     check-in in `checkins` (by `id`), and remove every id in `deleted`
+     (its `kind` says whether it's an item or a `checkin`).
    - If `settings` isn't `null`, store it (it's always there on a full sync).
    - Save `cursor`.
 3. **Drop** outbox entries with id ≤ `last_mutation_id`.
@@ -379,12 +439,24 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 ## 8. Not there yet
 
-- **Recurring items** (`repeat`) show only their stored date (M8).
 - **Reminders** (M9) and **attachments** (M10).
 
 ## Changes
 
 Newest first. Server work that changes anything above must add an entry.
+
+- **M8 (recurrence):**
+  - `repeat` is validated (`invalid_repeat`) and stored in canonical form.
+    A repeating task needs a date (`repeat_needs_date`).
+  - Tasks: `repeat_from`, `occurrence`. Completing or skipping a repeating
+    task records a check-in and moves the task to its next occurrence
+    instead of closing it. Updates accept `occurrence` with `status`.
+  - Events: `skip`, `series_id`, `occurrence`; overrides via `POST /events`
+    with `series_id` + `occurrence`. Date-range lists expand series.
+  - New endpoints: `GET /tasks/{id}/checkins`, `GET /tasks/{id}/occurrences`.
+  - Sync pulls carry `checkins`; `deleted` entries can have `kind: checkin`.
+  - New error codes: `invalid_override`, `occurrence_needs_status`,
+    `not_repeating`, `repeat_needs_date`.
 
 - **M7 (sharing):**
   - Shared spaces: `POST/GET/PATCH/DELETE /spaces`, members with

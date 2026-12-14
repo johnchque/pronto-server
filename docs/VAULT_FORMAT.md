@@ -97,7 +97,13 @@ Bring the insurance card.
 | `scheduled` | task            | when you plan to work on it (date or datetime)            |
 | `duration`  | task            | how long it takes: `45m`, `2h`, `1h30m` (a plain number means minutes; at most one week). With a `scheduled` time it's a block in the calendar; without one, an estimate. Missing → not set; nothing is written by default. |
 | `completed` | task            | when it was done or cancelled                             |
-| `repeat`    | task, event     | iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`              |
+| `repeat`    | task, event     | iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`. A repeating task needs `scheduled` or `due`. |
+| `repeat_from` | task          | `schedule` (default) · `completion`: the next date counts from the day it was done |
+| `occurrence` | task, event    | Repeating task: the rule date the open task stands for (missing → its date). Override event: the original start it replaces. |
+| `done`      | task            | repeating task: list of days it was done, e.g. `[2027-01-04, 2027-01-11]` |
+| `skipped`   | task            | repeating task: list of days it was skipped               |
+| `skip`      | event           | repeating event: list of original starts that don't happen (iCal EXDATE) |
+| `series`    | event           | `id` of the repeating event this one replaces one occurrence of (with `occurrence`) |
 | `parent`    | task            | `id` of the parent task (subtasks)                        |
 | `section`   | task, event, note | section name inside the project                         |
 | `start`     | event           | date (all-day) or datetime                                |

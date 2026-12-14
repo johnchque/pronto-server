@@ -12,10 +12,11 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, Status, When};
+use crate::model::{Kind, Priority, RepeatFrom, Status, When};
 
 use crate::content::Item;
 use crate::content::patch::{ItemPatch, Nullable, nullable};
+use crate::content::store::{Checkin, CheckinState};
 
 /// A resource type the API serves. `build` turns a stored item of `KIND`
 /// into the API representation.
@@ -114,8 +115,14 @@ resource!(
         duration_minutes: Option<u32> = |i| i.duration,
         /// When it was done or cancelled.
         completed: Option<When> = |i| i.completed,
-        /// iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`.
+        /// Repeats it: iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`.
         repeat: Option<String> = |i| i.repeat.clone(),
+        /// What the next date counts from: `schedule` or `completion`.
+        repeat_from: Option<RepeatFrom> = |i| i.repeat.as_ref().map(|_| i.repeat_from.unwrap_or_default()),
+        /// For a repeating task: the rule date this open task stands for.
+        /// Moving `scheduled`/`due` moves only this occurrence; completing
+        /// it moves the task to the next one.
+        occurrence: Option<When> = |i| i.occurrence,
     }
 );
 
@@ -132,8 +139,17 @@ resource!(
         /// IANA zone, e.g. `Europe/Berlin`. Missing: floating local time.
         timezone: Option<String> = |i| i.timezone.clone(),
         location: Option<String> = |i| i.location.clone(),
-        /// iCalendar RRULE.
+        /// Repeats it: iCalendar RRULE. In date-range lists, a series shows
+        /// once per occurrence (with `occurrence` set).
         repeat: Option<String> = |i| i.repeat.clone(),
+        /// Series: occurrences that don't happen (their original starts).
+        skip: Vec<When> = |i| i.skip.clone(),
+        /// An override: the series it changes one occurrence of.
+        series_id: Option<Uuid> = |i| i.series_id,
+        /// The original start of this occurrence: on an override, the one it
+        /// replaces; on an entry of an expanded series, which occurrence it
+        /// is. `null` for a plain event or a series as stored.
+        occurrence: Option<When> = |i| i.occurrence,
     }
 );
 
@@ -184,6 +200,8 @@ macro_rules! write_bodies {
         $create:ident, $patch:ident,
         nullable { $( $(#[$ndoc:meta])* $nfield:ident : $nty:ty ),* $(,)? }
         plain { $( $(#[$pdoc:meta])* $pfield:ident : $pty:ty ),* $(,)? }
+        create_only { $( $(#[$cdoc:meta])* $cfield:ident : $cty:ty ),* $(,)? }
+        update_only { $( $(#[$udoc:meta])* $ufield:ident : $uty:ty ),* $(,)? }
     ) => {
         #[derive(Debug, Deserialize, ToSchema)]
         #[serde(deny_unknown_fields)]
@@ -200,6 +218,7 @@ macro_rules! write_bodies {
                 pub $nfield: Nullable<$nty>,
             )*
             $( $(#[$pdoc])* pub $pfield: $pty, )*
+            $( $(#[$cdoc])* pub $cfield: Option<$cty>, )*
             pub tags: Option<Vec<String>>,
             /// Your own properties.
             #[schema(value_type = Option<Object>)]
@@ -225,6 +244,7 @@ macro_rules! write_bodies {
                 pub $nfield: Nullable<$nty>,
             )*
             $( $(#[$pdoc])* pub $pfield: $pty, )*
+            $( $(#[$udoc])* pub $ufield: Option<$uty>, )*
             pub tags: Option<Vec<String>>,
             /// Merged key by key; `null` removes a key.
             #[schema(value_type = Option<Object>)]
@@ -239,6 +259,7 @@ macro_rules! write_bodies {
                     body: self.body,
                     $( $nfield: self.$nfield, )*
                     $( $pfield: self.$pfield, )*
+                    $( $cfield: self.$cfield, )*
                     tags: self.tags,
                     extra: self.extra,
                     ..ItemPatch::default()
@@ -255,6 +276,7 @@ macro_rules! write_bodies {
                     body: p.body,
                     $( $nfield: p.$nfield, )*
                     $( $pfield: p.$pfield, )*
+                    $( $ufield: p.$ufield, )*
                     tags: p.tags,
                     extra: p.extra,
                     ..ItemPatch::default()
@@ -275,6 +297,8 @@ write_bodies!(CreateProject, ProjectPatch,
         /// Section names, in display order.
         sections: Option<Vec<String>>,
     }
+    create_only {}
+    update_only {}
 );
 
 write_bodies!(CreateTask, TaskPatch,
@@ -295,10 +319,23 @@ write_bodies!(CreateTask, TaskPatch,
         #[schema(minimum = 1, maximum = 10080)]
         duration_minutes: u32,
         completed: When,
-        /// iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`.
+        /// Repeats it (iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`). Needs
+        /// `scheduled` or `due`. Stored in canonical form.
         repeat: String,
+        /// `schedule` (default): the next date follows `repeat`.
+        /// `completion`: counted from the day it was last done (only
+        /// `FREQ` and `INTERVAL` count, e.g. `FREQ=DAILY;INTERVAL=3`).
+        repeat_from: RepeatFrom,
     }
     plain {}
+    create_only {}
+    update_only {
+        /// With `status` done or cancelled on a repeating task: the occurrence
+        /// you complete or skip (the `occurrence` you have). Default: the
+        /// current one. Send it from sync, so two devices completing the same
+        /// occurrence move the task on once.
+        occurrence: When,
+    }
 );
 
 write_bodies!(CreateEvent, EventPatch,
@@ -310,9 +347,23 @@ write_bodies!(CreateEvent, EventPatch,
         end: When,
         timezone: String,
         location: String,
+        /// Repeats it (iCalendar RRULE). Stored in canonical form.
         repeat: String,
     }
-    plain {}
+    plain {
+        /// Occurrences of the series that don't happen (their original
+        /// starts, as in the series). Replaces the list.
+        skip: Option<Vec<When>>,
+    }
+    create_only {
+        /// Makes this event the override of one occurrence of that series
+        /// (a repeating event in the same space); needs `occurrence`.
+        series_id: Uuid,
+        /// With `series_id`: the original start of the occurrence this event
+        /// replaces. Delete the override to bring the original back.
+        occurrence: When,
+    }
+    update_only {}
 );
 
 write_bodies!(CreateNote, NotePatch,
@@ -321,4 +372,40 @@ write_bodies!(CreateNote, NotePatch,
         section: String,
     }
     plain {}
+    create_only {}
+    update_only {}
 );
+
+/// One completion or skip of a repeating task (later also habit check-ins).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CheckinView {
+    /// Stable: a UUIDv5 of the item id and day, the same on every device.
+    pub id: Uuid,
+    pub item_id: Uuid,
+    /// The occurrence (day) it counts for, e.g. `2026-12-14`.
+    #[schema(value_type = String, format = Date)]
+    pub day: jiff::civil::Date,
+    pub state: CheckinState,
+    pub amount: Option<i32>,
+    pub note: Option<String>,
+    /// Who did it (in a shared space, it can be anyone in it).
+    pub by_user: Option<Uuid>,
+    /// When it was recorded.
+    #[schema(value_type = String, format = DateTime)]
+    pub at: Timestamp,
+}
+
+impl From<Checkin> for CheckinView {
+    fn from(c: Checkin) -> Self {
+        Self {
+            id: c.id,
+            item_id: c.item_id,
+            day: c.day,
+            state: c.state,
+            amount: c.amount,
+            note: c.note,
+            by_user: c.by_user,
+            at: c.at,
+        }
+    }
+}

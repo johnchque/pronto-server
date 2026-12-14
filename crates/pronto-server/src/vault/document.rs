@@ -10,7 +10,9 @@ use std::fmt;
 use serde_yaml::{Mapping, Value};
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, Status, When, duration};
+use jiff::civil::Date;
+
+use crate::model::{Kind, Priority, RepeatFrom, Status, When, duration};
 
 /// The file Pronto writes to define a project. Any file with `type: project`
 /// works; this is just the name Pronto picks.
@@ -30,6 +32,12 @@ pub const KNOWN_PROPERTIES: &[&str] = &[
     "end",
     "timezone",
     "repeat",
+    "repeat_from",
+    "occurrence",
+    "skip",
+    "series",
+    "done",
+    "skipped",
     "location",
     "section",
     "sections",
@@ -59,6 +67,18 @@ pub struct Document {
     pub end: Option<When>,
     pub timezone: Option<String>,
     pub repeat: Option<String>,
+    /// Tasks: what the next date counts from (missing: the schedule).
+    pub repeat_from: Option<RepeatFrom>,
+    /// Repeating tasks: the rule date the open task stands for. Overrides
+    /// (events with `series`): the original start they replace.
+    pub occurrence: Option<When>,
+    /// Repeating events: occurrences that don't happen.
+    pub skip: Vec<When>,
+    /// Events: the series this event overrides one occurrence of.
+    pub series: Option<Uuid>,
+    /// Repeating tasks: the days it was done, and skipped (its check-ins).
+    pub done: Vec<Date>,
+    pub skipped: Vec<Date>,
     pub location: Option<String>,
     pub section: Option<String>,
     pub parent: Option<Uuid>,
@@ -138,6 +158,12 @@ impl Document {
             end: p.when("end"),
             timezone: p.string("timezone"),
             repeat: p.string("repeat"),
+            repeat_from: p.parsed("repeat_from", |s| s.parse::<RepeatFrom>().ok()),
+            occurrence: p.when("occurrence"),
+            skip: p.parsed_list("skip", |s| s.parse::<When>().ok()),
+            series: p.parsed("series", |s| s.parse::<Uuid>().ok()),
+            done: p.parsed_list("done", |s| s.parse::<Date>().ok()),
+            skipped: p.parsed_list("skipped", |s| s.parse::<Date>().ok()),
             location: p.string("location"),
             section: p.string("section"),
             parent: p.parsed("parent", |s| s.parse::<Uuid>().ok()),
@@ -177,6 +203,15 @@ impl Document {
         put("end", self.end.map(|v| s(&v)));
         put("timezone", self.timezone.as_ref().map(|v| s(v)));
         put("repeat", self.repeat.as_ref().map(|v| s(v)));
+        put("repeat_from", self.repeat_from.map(|v| s(&v)));
+        put("occurrence", self.occurrence.map(|v| s(&v)));
+        let strings = |items: Vec<String>| {
+            (!items.is_empty()).then(|| Value::Sequence(items.into_iter().map(Value::from).collect()))
+        };
+        put("skip", strings(self.skip.iter().map(ToString::to_string).collect()));
+        put("series", self.series.map(|v| s(&v)));
+        put("done", strings(self.done.iter().map(ToString::to_string).collect()));
+        put("skipped", strings(self.skipped.iter().map(ToString::to_string).collect()));
         put("location", self.location.as_ref().map(|v| s(v)));
         put("section", self.section.as_ref().map(|v| s(v)));
         put("parent", self.parent.map(|v| s(&v)));
@@ -276,6 +311,28 @@ impl PropertyReader<'_> {
             }
             None => {
                 self.warn(key, "expected a list".into());
+                Vec::new()
+            }
+        }
+    }
+
+    /// A list whose every entry parses. If one doesn't, the whole property is
+    /// kept as it is (in `extra`) with a warning, so nothing is lost.
+    fn parsed_list<T>(&mut self, key: &str, parse: impl Fn(&str) -> Option<T>) -> Vec<T> {
+        let Some(value) = self.map.get(key) else { return Vec::new() };
+        let raw: Option<Vec<String>> = match value {
+            Value::Null => Some(Vec::new()),
+            Value::Sequence(items) => items.iter().map(scalar_to_string).collect(),
+            other => scalar_to_string(other).map(|s| s.split(',').map(|p| p.trim().to_owned()).collect()),
+        };
+        let parsed: Option<Vec<T>> = raw.and_then(|items| items.iter().map(|i| parse(i.trim())).collect());
+        match parsed {
+            Some(items) => {
+                self.map.remove(key);
+                items
+            }
+            None => {
+                self.warn(key, "has entries that couldn't be read".into());
                 Vec::new()
             }
         }

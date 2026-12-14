@@ -123,7 +123,9 @@ Dependencies point down only: `api` → `content` → `vault` → `model`
   and call the `*_inner` methods, which stamp field clocks (with the server
   clock, or the device's time for pushed mutations) and notify listeners.
   `Store::save` and `Store::delete` log the change (and stamp clocks) in the
-  same transaction. Never write items any other way.
+  same transaction; `Store::save` also writes a task's check-ins, so a
+  completion and the task moving on commit together. Never write items or
+  check-ins any other way.
 - **Changing the schema** means a new migration file. Try it on a scratch
   database that already has the old schema and some rows (the tests start
   from empty databases, so they don't show what an upgrade does to data).

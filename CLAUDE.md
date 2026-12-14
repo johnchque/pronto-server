@@ -24,7 +24,8 @@ Key rules (details in CONVENTIONS.md):
   `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
 - Schema changes are new numbered migrations (`migrations/0002_…`, …): a
   deployed server has real data. Never edit an applied migration.
-- Plans for upcoming work: `docs/plans/` (M6.6: hardening after the review).
+- Plans for upcoming work: `docs/plans/` (M6.6: hardening after the review;
+  M8.5: habits; M8.6: Apple/Google Calendar).
 - Decisions and why: `docs/decisions/` (0001: the server stores data in
   Postgres; files live on the devices).
 - Run one server instance per database (see ARCHITECTURE.md, "Running one

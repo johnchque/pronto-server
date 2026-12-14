@@ -7,7 +7,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, Status, When};
+use crate::model::recurrence::Rule;
+use crate::model::{Kind, Priority, RepeatFrom, Status, When};
 use crate::vault::KNOWN_PROPERTIES;
 
 use super::{ContentError, Item};
@@ -48,6 +49,18 @@ pub struct ItemPatch {
     pub location: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
     pub repeat: Nullable<String>,
+    /// Tasks: what the next date counts from.
+    #[serde(default, deserialize_with = "nullable")]
+    pub repeat_from: Nullable<RepeatFrom>,
+    /// Events: occurrences of the series that don't happen (replaces the
+    /// list).
+    pub skip: Option<Vec<When>>,
+    /// Tasks: with `status` done/cancelled, the occurrence being completed
+    /// (default: the current one). Events, on create: the original start of
+    /// the occurrence this override replaces (with `series_id`).
+    pub occurrence: Option<When>,
+    /// Events, on create: the series this event overrides one occurrence of.
+    pub series_id: Option<Uuid>,
     #[serde(default, deserialize_with = "nullable")]
     pub section: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
@@ -78,6 +91,8 @@ pub const FIELDS: &[&str] = &[
     "timezone",
     "location",
     "repeat",
+    "repeat_from",
+    "skip",
     "color",
     "sections",
     "tags",
@@ -106,6 +121,8 @@ impl ItemPatch {
             ("timezone", self.timezone.is_some()),
             ("location", self.location.is_some()),
             ("repeat", self.repeat.is_some()),
+            ("repeat_from", self.repeat_from.is_some()),
+            ("skip", self.skip.is_some()),
             ("color", self.color.is_some()),
             ("sections", self.sections.is_some()),
             ("tags", self.tags.is_some()),
@@ -134,6 +151,8 @@ impl ItemPatch {
             "timezone" => self.timezone = None,
             "location" => self.location = None,
             "repeat" => self.repeat = None,
+            "repeat_from" => self.repeat_from = None,
+            "skip" => self.skip = None,
             "color" => self.color = None,
             "sections" => self.sections = None,
             "tags" => self.tags = None,
@@ -222,14 +241,31 @@ pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
     }
     if let Some(v) = &p.repeat {
         check_kind(kind, "repeat", &[Task, Event])?;
-        let rule = clean_text(v);
-        if rule.as_deref().is_some_and(|r| !r.to_ascii_uppercase().contains("FREQ=")) {
-            return Err(ContentError::invalid(
-                "invalid_repeat",
-                "`repeat` must be an RRULE like `FREQ=WEEKLY;BYDAY=MO`.",
-            ));
-        }
-        doc.repeat = rule;
+        // Stored in canonical form, so it reads the same in every calendar.
+        doc.repeat = match clean_text(v) {
+            None => None,
+            Some(text) => Some(
+                text.parse::<Rule>()
+                    .map_err(|e| {
+                        ContentError::invalid(
+                            "invalid_repeat",
+                            format!("`repeat` must be an RRULE like `FREQ=WEEKLY;BYDAY=MO`: {e}"),
+                        )
+                    })?
+                    .to_string(),
+            ),
+        };
+    }
+    if let Some(v) = &p.repeat_from {
+        check_kind(kind, "repeat_from", &[Task])?;
+        doc.repeat_from = *v;
+    }
+    if let Some(v) = &p.skip {
+        check_kind(kind, "skip", &[Event])?;
+        let mut skip = v.clone();
+        skip.sort_by_key(ToString::to_string);
+        skip.dedup();
+        doc.skip = skip;
     }
     if let Some(v) = &p.section {
         check_kind(kind, "section", &[Task, Event, Note])?;
@@ -317,7 +353,7 @@ mod tests {
         let all = patch(serde_json::json!({
             "title": "t", "body": "b", "space_id": "0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d", "project_id": null, "parent_id": null, "section": "s", "status": "done",
             "priority": "low", "due": null, "scheduled": null, "duration_minutes": null, "completed": null, "start": null, "end": null,
-            "timezone": null, "location": null, "repeat": null, "color": null, "sections": [], "tags": [], "extra": {}
+            "timezone": null, "location": null, "repeat": null, "repeat_from": null, "skip": [], "color": null, "sections": [], "tags": [], "extra": {}
         }));
         assert_eq!(all.fields(), FIELDS);
         let mut emptied = all.clone();

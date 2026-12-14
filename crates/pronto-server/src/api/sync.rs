@@ -32,6 +32,8 @@ use crate::auth::AuthUser;
 use crate::content::Changed;
 use crate::content::hlc::Hlc;
 use crate::content::patch::ItemPatch;
+use crate::content::store::Entity;
+use crate::content::sync::Synced;
 use crate::content::sync::{Mutation, Op, Status};
 use crate::error::{ApiError, ApiResult};
 
@@ -91,10 +93,34 @@ pub struct PullQuery {
     limit: Option<u32>,
 }
 
+/// What a sync entry is: one of the four kinds of item, or a check-in.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncKind {
+    Project,
+    Task,
+    Event,
+    Note,
+    Checkin,
+}
+
+impl From<Entity> for SyncKind {
+    fn from(e: Entity) -> Self {
+        match e {
+            Entity::Item(Kind::Project) => SyncKind::Project,
+            Entity::Item(Kind::Task) => SyncKind::Task,
+            Entity::Item(Kind::Event) => SyncKind::Event,
+            Entity::Item(Kind::Note) => SyncKind::Note,
+            Entity::Checkin => SyncKind::Checkin,
+        }
+    }
+}
+
 #[derive(Serialize, ToSchema)]
 pub struct Deleted {
     pub id: Uuid,
-    pub kind: Kind,
+    /// `checkin`: a check-in was removed (its `id`); otherwise an item.
+    pub kind: SyncKind,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -104,6 +130,9 @@ pub struct Pull {
     pub reset: bool,
     /// Items created or changed, in their current state, with bodies.
     pub changed: Vec<AnyItem>,
+    /// Check-ins (completions and skips of repeating tasks) created or
+    /// changed. When an item is deleted, drop its check-ins too.
+    pub checkins: Vec<CheckinView>,
     /// Items deleted since your cursor, or moved out of your spaces. Never
     /// lists an item that is also in `changed`.
     pub deleted: Vec<Deleted>,
@@ -171,16 +200,18 @@ pub async fn pull(
     }
 
     let mut changed = Vec::new();
+    let mut checkins = Vec::new();
     let mut deleted = Vec::new();
-    for (change, item) in page {
-        match item {
-            Some(item) => {
+    for (change, synced) in page {
+        match synced {
+            Some(Synced::Item(item)) => {
                 if space_ids.contains(&item.space_id) {
-                    changed.push(AnyItem::build(item.clone()));
+                    changed.push(AnyItem::build((**item).clone()));
                 }
             }
+            Some(Synced::Checkin(c)) => checkins.push(CheckinView::from(c.clone())),
             // On a full sync the device starts empty: tombstones are noise.
-            None if !reset => deleted.push(Deleted { id: change.item_id, kind: change.kind }),
+            None if !reset => deleted.push(Deleted { id: change.item_id, kind: change.kind.into() }),
             None => {}
         }
     }
@@ -193,6 +224,7 @@ pub async fn pull(
     Ok(Json(Pull {
         reset,
         changed,
+        checkins,
         deleted,
         cursor: Cursor { epoch, seq: last_seq, spaces: fingerprint }.encode(),
         has_more,
@@ -336,7 +368,8 @@ pub async fn push(
                 error: Some(error.into_detail()),
             },
             Ok(m) => {
-                let outcome = state.content.apply_mutation(auth.device_id, &device_name, &space_ids, m).await?;
+                let outcome =
+                    state.content.apply_mutation(auth.user.id, auth.device_id, &device_name, &space_ids, m).await?;
                 MutationResult {
                     id,
                     status: match outcome.status {

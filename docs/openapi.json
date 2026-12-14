@@ -1827,6 +1827,173 @@
         ]
       }
     },
+    "/api/v1/tasks/{id}/occurrences": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "`GET /api/v1/tasks/{id}/occurrences?to=…`: the dates a repeating task will\ncome back on (a preview, e.g. for an \"upcoming\" view). Empty for a task\nthat doesn't repeat. Counted-from-completion tasks can't know theirs.",
+        "operationId": "listTaskOccurrences",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Up to this day (inclusive).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–500; default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Occurrences"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{id}/checkins": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "`GET /api/v1/tasks/{id}/checkins?from=…&to=…`: when a repeating task was\ndone or skipped, oldest first.",
+        "operationId": "listTaskCheckins",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "From this day (inclusive).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Up to this day (inclusive).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CheckinView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/api/v1/tasks/{id}": {
       "get": {
         "tags": [
@@ -3388,6 +3555,70 @@
           }
         }
       },
+      "CheckinState": {
+        "type": "string",
+        "description": "Done or skipped, for a check-in.",
+        "enum": [
+          "done",
+          "skipped"
+        ]
+      },
+      "CheckinView": {
+        "type": "object",
+        "description": "One completion or skip of a repeating task (later also habit check-ins).",
+        "required": [
+          "id",
+          "item_id",
+          "day",
+          "state",
+          "at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable: a UUIDv5 of the item id and day, the same on every device."
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "description": "The occurrence (day) it counts for, e.g. `2026-12-14`."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckinState"
+          },
+          "amount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by_user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Who did it (in a shared space, it can be anyone in it)."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was recorded."
+          }
+        }
+      },
       "CreateEvent": {
         "type": "object",
         "required": [
@@ -3462,6 +3693,36 @@
             "type": [
               "string",
               "null"
+            ],
+            "description": "Repeats it (iCalendar RRULE). Stored in canonical form."
+          },
+          "skip": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/When"
+            },
+            "description": "Occurrences of the series that don't happen (their original\nstarts, as in the series). Replaces the list."
+          },
+          "series_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Makes this event the override of one occurrence of that series\n(a repeating event in the same space); needs `occurrence`."
+          },
+          "occurrence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "With `series_id`: the original start of the occurrence this event\nreplaces. Delete the override to bring the original back."
+              }
             ]
           },
           "tags": {
@@ -3734,7 +3995,18 @@
               "string",
               "null"
             ],
-            "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+            "description": "Repeats it (iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`). Needs\n`scheduled` or `due`. Stored in canonical form."
+          },
+          "repeat_from": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RepeatFrom",
+                "description": "`schedule` (default): the next date follows `repeat`.\n`completion`: counted from the day it was last done (only\n`FREQ` and `INTERVAL` count, e.g. `FREQ=DAILY;INTERVAL=3`)."
+              }
+            ]
           },
           "tags": {
             "type": [
@@ -3788,7 +4060,8 @@
             "format": "uuid"
           },
           "kind": {
-            "$ref": "#/components/schemas/Kind"
+            "$ref": "#/components/schemas/SyncKind",
+            "description": "`checkin`: a check-in was removed (its `id`); otherwise an item."
           }
         }
       },
@@ -3890,6 +4163,7 @@
           "space_id",
           "title",
           "start",
+          "skip",
           "tags",
           "extra",
           "updated_at",
@@ -3954,7 +4228,33 @@
               "string",
               "null"
             ],
-            "description": "iCalendar RRULE."
+            "description": "Repeats it: iCalendar RRULE. In date-range lists, a series shows\nonce per occurrence (with `occurrence` set)."
+          },
+          "skip": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/When"
+            },
+            "description": "Series: occurrences that don't happen (their original starts)."
+          },
+          "series_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "An override: the series it changes one occurrence of."
+          },
+          "occurrence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "The original start of this occurrence: on an override, the one it\nreplaces; on an entry of an expanded series, which occurrence it\nis. `null` for a plain event or a series as stored."
+              }
+            ]
           },
           "tags": {
             "type": "array",
@@ -4067,7 +4367,18 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Repeats it (iCalendar RRULE). Stored in canonical form."
+          },
+          "skip": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/When"
+            },
+            "description": "Occurrences of the series that don't happen (their original\nstarts, as in the series). Replaces the list."
           },
           "tags": {
             "type": [
@@ -4361,6 +4672,21 @@
         },
         "additionalProperties": false
       },
+      "Occurrences": {
+        "type": "object",
+        "required": [
+          "occurrences"
+        ],
+        "properties": {
+          "occurrences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/When"
+            },
+            "description": "The current occurrence first, then the next ones, in the task's date\nform (a date, or a date and time)."
+          }
+        }
+      },
       "Page_Event": {
         "type": "object",
         "description": "One page of a list.",
@@ -4378,6 +4704,7 @@
                 "space_id",
                 "title",
                 "start",
+                "skip",
                 "tags",
                 "extra",
                 "updated_at",
@@ -4442,7 +4769,33 @@
                     "string",
                     "null"
                   ],
-                  "description": "iCalendar RRULE."
+                  "description": "Repeats it: iCalendar RRULE. In date-range lists, a series shows\nonce per occurrence (with `occurrence` set)."
+                },
+                "skip": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/When"
+                  },
+                  "description": "Series: occurrences that don't happen (their original starts)."
+                },
+                "series_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "An override: the series it changes one occurrence of."
+                },
+                "occurrence": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When",
+                      "description": "The original start of this occurrence: on an override, the one it\nreplaces; on an entry of an expanded series, which occurrence it\nis. `null` for a plain event or a series as stored."
+                    }
+                  ]
                 },
                 "tags": {
                   "type": "array",
@@ -4805,7 +5158,29 @@
                     "string",
                     "null"
                   ],
-                  "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+                  "description": "Repeats it: iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+                },
+                "repeat_from": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RepeatFrom",
+                      "description": "What the next date counts from: `schedule` or `completion`."
+                    }
+                  ]
+                },
+                "occurrence": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When",
+                      "description": "For a repeating task: the rule date this open task stands for.\nMoving `scheduled`/`due` moves only this occurrence; completing\nit moves the task to the next one."
+                    }
+                  ]
                 },
                 "tags": {
                   "type": "array",
@@ -5020,6 +5395,7 @@
         "required": [
           "reset",
           "changed",
+          "checkins",
           "deleted",
           "cursor",
           "has_more",
@@ -5037,6 +5413,13 @@
               "$ref": "#/components/schemas/AnyItem"
             },
             "description": "Items created or changed, in their current state, with bodies."
+          },
+          "checkins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckinView"
+            },
+            "description": "Check-ins (completions and skips of repeating tasks) created or\nchanged. When an item is deleted, drop its check-ins too."
           },
           "deleted": {
             "type": "array",
@@ -5213,6 +5596,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "RepeatFrom": {
+        "type": "string",
+        "enum": [
+          "schedule",
+          "completion"
+        ]
       },
       "Role": {
         "type": "string",
@@ -5507,6 +5897,17 @@
           }
         }
       },
+      "SyncKind": {
+        "type": "string",
+        "description": "What a sync entry is: one of the four kinds of item, or a check-in.",
+        "enum": [
+          "project",
+          "task",
+          "event",
+          "note",
+          "checkin"
+        ]
+      },
       "Task": {
         "type": "object",
         "description": "Something to do.",
@@ -5615,7 +6016,29 @@
               "string",
               "null"
             ],
-            "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+            "description": "Repeats it: iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+          },
+          "repeat_from": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RepeatFrom",
+                "description": "What the next date counts from: `schedule` or `completion`."
+              }
+            ]
+          },
+          "occurrence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "For a repeating task: the rule date this open task stands for.\nMoving `scheduled`/`due` moves only this occurrence; completing\nit moves the task to the next one."
+              }
+            ]
           },
           "tags": {
             "type": "array",
@@ -5768,7 +6191,29 @@
               "string",
               "null"
             ],
-            "description": "iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`."
+            "description": "Repeats it (iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`). Needs\n`scheduled` or `due`. Stored in canonical form."
+          },
+          "repeat_from": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RepeatFrom",
+                "description": "`schedule` (default): the next date follows `repeat`.\n`completion`: counted from the day it was last done (only\n`FREQ` and `INTERVAL` count, e.g. `FREQ=DAILY;INTERVAL=3`)."
+              }
+            ]
+          },
+          "occurrence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When",
+                "description": "With `status` done or cancelled on a repeating task: the occurrence\nyou complete or skip (the `occurrence` you have). Default: the\ncurrent one. Send it from sync, so two devices completing the same\noccurrence move the task on once."
+              }
+            ]
           },
           "tags": {
             "type": [

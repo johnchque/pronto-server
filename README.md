@@ -6,6 +6,7 @@ devices (open them in any editor or in Obsidian); the server keeps everything
 in Postgres and keeps every device in sync.
 
 - **Projects** with their own docs, **tasks**, **events** and **notes**
+- **Repeating tasks and events** (iCalendar RRULE): a done task comes back on its next date, with its history kept; one meeting of a series can be moved or skipped
 - **Shared spaces** with roles (owner, editor, contributor) to share projects with someone else
 - One server for every client: native Android, native macOS, web
 - One small Docker container, plus Postgres
@@ -78,6 +79,8 @@ signup may answer `503 busy` with `Retry-After`.
 | `GET /{collection}/{id}`    | user  | One, with its Markdown `body`                       |
 | `PATCH /{collection}/{id}`  | user  | Change fields; absent = keep, `null` = clear; `space_id` moves it (and everything under it) to another space |
 | `DELETE /{collection}/{id}` | user  | Delete it (a project with its contents, a task with its subtasks) |
+| `GET /tasks/{id}/checkins`  | user  | A repeating task's history: days done or skipped    |
+| `GET /tasks/{id}/occurrences?to=` | user | A repeating task's next dates                  |
 | `GET /search?q=`            | user  | Full-text search; filters `kind`, `status`, `project_id`, `space_id`, `limit` |
 
 A session is `{token, device, user}`. The token is shown only once.

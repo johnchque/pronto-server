@@ -14,7 +14,7 @@ use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, Status, When};
+use crate::model::{Kind, Priority, RepeatFrom, Status, When};
 
 use super::Item;
 use super::hlc::Hlc;
@@ -33,11 +33,89 @@ pub struct Store {
 /// One entry of the change log.
 #[derive(Debug, Clone)]
 pub struct Change {
+    /// The item's id, or the check-in's.
     pub item_id: Uuid,
     pub seq: i64,
-    pub kind: Kind,
+    pub kind: Entity,
     /// Gone from this space: deleted, or moved to another space.
     pub removed: bool,
+}
+
+/// What a change-log entry is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entity {
+    Item(Kind),
+    Checkin,
+}
+
+impl Entity {
+    fn as_str(self) -> &'static str {
+        match self {
+            Entity::Item(kind) => kind.as_str(),
+            Entity::Checkin => "checkin",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        if s == "checkin" { Some(Entity::Checkin) } else { s.parse().ok().map(Entity::Item) }
+    }
+}
+
+/// Done or skipped, for a check-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckinState {
+    Done,
+    Skipped,
+}
+
+impl CheckinState {
+    fn as_str(self) -> &'static str {
+        match self {
+            CheckinState::Done => "done",
+            CheckinState::Skipped => "skipped",
+        }
+    }
+}
+
+impl TryFrom<String> for CheckinState {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "done" => Ok(CheckinState::Done),
+            "skipped" => Ok(CheckinState::Skipped),
+            _ => Err(format!("unknown check-in state {s:?}")),
+        }
+    }
+}
+
+/// One record per item and day: a repeating task's completion or skip (and
+/// later a habit's check-in).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Checkin {
+    pub id: Uuid,
+    pub item_id: Uuid,
+    #[sqlx(try_from = "jiff_sqlx::Date")]
+    pub day: Date,
+    #[sqlx(try_from = "String")]
+    pub state: CheckinState,
+    pub amount: Option<i32>,
+    pub note: Option<String>,
+    pub by_user: Option<Uuid>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub at: Timestamp,
+    pub clock: String,
+}
+
+/// Fixed namespace for check-in ids (UUIDv5 of item id and day). Never change.
+const CHECKIN_IDS: Uuid = Uuid::from_u128(0x1c4e_7b2a_9f30_4d61_8a5e_0b7c_2d94_e613);
+
+impl Checkin {
+    /// The id every device computes for `item`'s check-in on `day`.
+    pub fn id_for(item: Uuid, day: Date) -> Uuid {
+        Uuid::new_v5(&CHECKIN_IDS, format!("{item}/{day}").as_bytes())
+    }
 }
 
 /// An item's state in a space, as the change log records it.
@@ -112,13 +190,34 @@ impl Store {
         &self.epoch
     }
 
-    /// Insert or overwrite `item`, log the change and record that `fields`
-    /// were written at `clock`, all in one transaction. Returns the item as
-    /// stored (with its new version and ETag).
-    pub async fn save(&self, item: &Item, fields: &[&str], clock: &Hlc) -> sqlx::Result<Item> {
+    /// Insert or overwrite `item`, log the change, record that `fields`
+    /// were written at `clock`, and store `checkins` (completing a repeating
+    /// task: the check-in and the advanced task), all in one transaction.
+    /// Returns the item as stored (with its new version and ETag).
+    pub async fn save(&self, item: &Item, fields: &[&str], clock: &Hlc, checkins: &[Checkin]) -> sqlx::Result<Item> {
         let mut tx = self.begin_write().await?;
         let version = upsert_row(&mut tx, item).await?;
-        log_change(&mut tx, item.id, item.space_id, item.kind, State::Present).await?;
+        log_change(&mut tx, item.id, item.space_id, Entity::Item(item.kind), State::Present).await?;
+        for c in checkins {
+            sqlx::query(
+                "INSERT INTO checkins (id, item_id, day, state, amount, note, by_user, at, clock)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 ON CONFLICT (item_id, day) DO UPDATE SET state = excluded.state, amount = excluded.amount,
+                     note = excluded.note, by_user = excluded.by_user, at = excluded.at, clock = excluded.clock",
+            )
+            .bind(c.id)
+            .bind(c.item_id)
+            .bind(jiff_sqlx::Date::from(c.day))
+            .bind(c.state.as_str())
+            .bind(c.amount)
+            .bind(&c.note)
+            .bind(c.by_user)
+            .bind(jiff_sqlx::Timestamp::from(c.at))
+            .bind(&c.clock)
+            .execute(&mut *tx)
+            .await?;
+            log_change(&mut tx, c.id, item.space_id, Entity::Checkin, State::Present).await?;
+        }
         sqlx::query(
             "INSERT INTO field_clocks (item_id, field, clock) SELECT $1, f, $3 FROM unnest($2::text[]) AS f
              ON CONFLICT (item_id, field) DO UPDATE SET clock = excluded.clock",
@@ -183,14 +282,14 @@ impl Store {
     }
 
     /// `id` and everything under it: a project's contents (nested projects
-    /// included), a task's subtasks, at any depth.
+    /// included), a task's subtasks, an event series' overrides, at any depth.
     pub async fn descendants(&self, id: Uuid) -> sqlx::Result<Vec<Uuid>> {
         // UNION (not UNION ALL) also stops at cycles.
         sqlx::query_scalar(
             "WITH RECURSIVE d(id) AS (
                  SELECT $1::uuid
                  UNION
-                 SELECT i.id FROM items i JOIN d ON i.project_id = d.id OR i.parent_id = d.id
+                 SELECT i.id FROM items i JOIN d ON i.project_id = d.id OR i.parent_id = d.id OR i.series_id = d.id
              )
              SELECT id FROM d",
         )
@@ -223,13 +322,23 @@ impl Store {
     /// for each. Their field clocks go with them.
     pub async fn delete(&self, ids: &[Uuid]) -> sqlx::Result<()> {
         let mut tx = self.begin_write().await?;
+        // Their check-ins go with them (foreign key); devices learn it too.
+        let checkins: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT c.id, i.space_id FROM checkins c JOIN items i ON i.id = c.item_id WHERE c.item_id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, space_id) in checkins {
+            log_change(&mut tx, id, space_id, Entity::Checkin, State::Deleted).await?;
+        }
         let removed: Vec<(Uuid, Uuid, String)> =
             sqlx::query_as("DELETE FROM items WHERE id = ANY($1) RETURNING id, space_id, kind")
                 .bind(ids)
                 .fetch_all(&mut *tx)
                 .await?;
         for (id, space_id, kind) in removed {
-            if let Ok(kind) = kind.parse() {
+            if let Some(kind) = Entity::parse(&kind) {
                 log_change(&mut tx, id, space_id, kind, State::Deleted).await?;
             }
         }
@@ -250,13 +359,67 @@ impl Store {
         .bind(space)
         .fetch_all(&mut *tx)
         .await?;
+        let mut froms = Vec::new();
         for (id, from, kind) in moved {
-            if let Ok(kind) = kind.parse() {
+            if let Some(kind) = Entity::parse(&kind) {
                 log_change(&mut tx, id, from, kind, State::Moved).await?;
                 log_change(&mut tx, id, space, kind, State::Present).await?;
+                froms.push((id, from));
+            }
+        }
+        // Check-ins move with their items.
+        for (item, from) in froms {
+            let checkins: Vec<Uuid> =
+                sqlx::query_scalar("SELECT id FROM checkins WHERE item_id = $1").bind(item).fetch_all(&mut *tx).await?;
+            for id in checkins {
+                log_change(&mut tx, id, from, Entity::Checkin, State::Moved).await?;
+                log_change(&mut tx, id, space, Entity::Checkin, State::Present).await?;
             }
         }
         tx.commit().await
+    }
+
+    /// Whether `item` has a check-in for `day`.
+    pub async fn checkin_exists(&self, item: Uuid, day: Date) -> sqlx::Result<bool> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM checkins WHERE item_id = $1 AND day = $2)")
+            .bind(item)
+            .bind(jiff_sqlx::Date::from(day))
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// `item`'s check-ins from `from` to `to` (inclusive, open ends allowed),
+    /// oldest first.
+    pub async fn checkins_of(&self, item: Uuid, from: Option<Date>, to: Option<Date>) -> sqlx::Result<Vec<Checkin>> {
+        sqlx::query_as(
+            "SELECT * FROM checkins WHERE item_id = $1
+               AND ($2::date IS NULL OR day >= $2) AND ($3::date IS NULL OR day <= $3)
+             ORDER BY day",
+        )
+        .bind(item)
+        .bind(from.map(jiff_sqlx::Date::from))
+        .bind(to.map(jiff_sqlx::Date::from))
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// The check-ins with these ids that exist.
+    pub async fn checkins_by_id(&self, ids: &[Uuid]) -> sqlx::Result<Vec<Checkin>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as("SELECT * FROM checkins WHERE id = ANY($1)").bind(ids).fetch_all(&self.pool).await
+    }
+
+    /// The occurrences (original starts) of these series that have overrides.
+    pub async fn overridden(&self, series: &[Uuid]) -> sqlx::Result<Vec<(Uuid, String)>> {
+        if series.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as("SELECT series_id, occurrence FROM items WHERE series_id = ANY($1)")
+            .bind(series)
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// Every item in `space`.
@@ -337,7 +500,7 @@ impl Store {
         Ok(rows
             .into_iter()
             .filter_map(|(item_id, seq, kind, removed)| {
-                Some(Change { item_id, seq, kind: kind.parse().ok()?, removed })
+                Some(Change { item_id, seq, kind: Entity::parse(&kind)?, removed })
             })
             .collect())
     }
@@ -435,7 +598,7 @@ async fn log_change(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     space_id: Uuid,
-    kind: Kind,
+    kind: Entity,
     state: State,
 ) -> sqlx::Result<()> {
     sqlx::query(
@@ -456,6 +619,7 @@ async fn log_change(
 /// Every item column, from `items i`.
 const COLUMNS: &str = "i.id, i.kind, i.space_id, i.project_id, i.title, i.section, i.parent_id, i.status,
     i.priority, i.due, i.scheduled, i.duration, i.completed, i.start_at, i.end_at, i.timezone, i.location, i.repeat,
+    i.repeat_from, i.occurrence, i.skip, i.series_id,
     i.color, i.sections, i.created, i.updated_at, i.version, i.extra, i.tags";
 
 fn body_column(with_body: bool) -> &'static str {
@@ -532,7 +696,8 @@ fn push_filter(q: &mut QueryBuilder<Postgres>, filter: &Filter) {
         };
         q.push(format!(" AND {first_day} IS NOT NULL"));
         if let Some(from) = from {
-            q.push(format!(" AND {last_day} >= ")).push_bind(from);
+            // A repeating event can have occurrences long after its start.
+            q.push(format!(" AND ({last_day} >= ")).push_bind(from).push(" OR i.repeat IS NOT NULL)");
         }
         if let Some(to) = to {
             q.push(format!(" AND {first_day} <= ")).push_bind(to);
@@ -585,6 +750,10 @@ struct Row {
     timezone: Option<String>,
     location: Option<String>,
     repeat: Option<String>,
+    repeat_from: Option<String>,
+    occurrence: Option<String>,
+    skip: Option<Vec<String>>,
+    series_id: Option<Uuid>,
     color: Option<String>,
     sections: Option<Vec<String>>,
     created: Option<String>,
@@ -628,6 +797,10 @@ impl Row {
             timezone: self.timezone,
             location: self.location,
             repeat: self.repeat,
+            repeat_from: self.repeat_from.and_then(|r| r.parse().ok()),
+            occurrence: when(self.occurrence),
+            skip: self.skip.unwrap_or_default().into_iter().filter_map(|s| s.parse().ok()).collect(),
+            series_id: self.series_id,
             section: self.section,
             color: self.color,
             sections: self.sections.unwrap_or_default(),
@@ -650,9 +823,10 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
     sqlx::query_scalar(
         "INSERT INTO items (id, kind, space_id, project_id, title, section, parent_id, status, priority,
                             due, scheduled, duration, completed, start_at, end_at, timezone, location, repeat,
-                            color, sections, created, updated_at, version, extra, tags, tag_keys, tags_text, body)
+                            color, sections, created, updated_at, version, extra, tags, tag_keys, tags_text, body,
+                            repeat_from, occurrence, skip, series_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                 $21, $22, 1, $23, $24, $25, $26, $27)
+                 $21, $22, 1, $23, $24, $25, $26, $27, $28, $29, $30, $31)
          ON CONFLICT (id) DO UPDATE SET
              kind = excluded.kind, space_id = excluded.space_id,
              project_id = excluded.project_id, title = excluded.title, section = excluded.section,
@@ -663,7 +837,8 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
              color = excluded.color, sections = excluded.sections, created = excluded.created,
              updated_at = excluded.updated_at, version = items.version + 1, extra = excluded.extra,
              tags = excluded.tags, tag_keys = excluded.tag_keys, tags_text = excluded.tags_text,
-             body = excluded.body
+             body = excluded.body, repeat_from = excluded.repeat_from, occurrence = excluded.occurrence,
+             skip = excluded.skip, series_id = excluded.series_id
          RETURNING version",
     )
     .bind(item.id)
@@ -693,6 +868,13 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
     .bind(tag_keys)
     .bind(item.tags.join(" "))
     .bind(item.body.as_deref().unwrap_or(""))
+    .bind(item.repeat_from.map(RepeatFrom::as_str))
+    .bind(text(item.occurrence))
+    .bind(
+        (item.kind == Kind::Event && !item.skip.is_empty())
+            .then(|| item.skip.iter().map(When::to_string).collect::<Vec<_>>()),
+    )
+    .bind(item.series_id)
     .fetch_one(&mut **tx)
     .await
 }

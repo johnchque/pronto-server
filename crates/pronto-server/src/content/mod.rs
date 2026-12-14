@@ -12,6 +12,7 @@
 pub mod dates;
 pub mod hlc;
 pub mod patch;
+pub mod repeat;
 pub mod settings;
 pub mod store;
 pub mod sync;
@@ -22,10 +23,14 @@ use serde_json::{Map, Value};
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, Status, When};
+use crate::model::{Kind, Priority, RepeatFrom, Status, When};
 
+use crate::model::recurrence::Rule;
 use hlc::{Clock, Hlc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use patch::{FIELDS, ItemPatch, clean_title};
+use store::{Checkin, CheckinState};
 use store::{Filter, Hit, Link, Store};
 
 /// One project, task, event or note. Fields that don't apply to the item's
@@ -52,6 +57,15 @@ pub struct Item {
     pub timezone: Option<String>,
     pub location: Option<String>,
     pub repeat: Option<String>,
+    /// Tasks: what the next date counts from (`None`: the schedule).
+    pub repeat_from: Option<RepeatFrom>,
+    /// Tasks: the rule date the open task stands for. Events: the original
+    /// start of the occurrence this override (or expanded entry) is.
+    pub occurrence: Option<When>,
+    /// Events: occurrences of the series that don't happen.
+    pub skip: Vec<When>,
+    /// Events: the series this event overrides one occurrence of.
+    pub series_id: Option<Uuid>,
     pub section: Option<String>,
     pub color: Option<String>,
     /// Projects: the order of their sections.
@@ -89,6 +103,10 @@ impl Item {
             timezone: None,
             location: None,
             repeat: None,
+            repeat_from: None,
+            occurrence: None,
+            skip: Vec::new(),
+            series_id: None,
             section: None,
             color: None,
             sections: Vec::new(),
@@ -231,22 +249,196 @@ impl Content {
         if kind == Kind::Event && item.start.is_none() {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
         }
-        let item = self.store.save(&item, FIELDS, at).await?;
+        if let Some(series) = patch.series_id {
+            self.attach_override(&mut item, series, patch.occurrence).await?;
+        }
+        let checkin = self.repeat_rules(&mut item, &patch, at, None, true).await?;
+        let item = self.store.save(&item, FIELDS, at, checkin.as_slice()).await?;
         self.notify(Changed::Space(space_id));
         Ok(item)
+    }
+
+    /// Make `item` (a new event) the override of one occurrence of `series`.
+    async fn attach_override(&self, item: &mut Item, series: Uuid, occurrence: Option<When>) -> Result<()> {
+        let invalid = |message: &str| ContentError::invalid("invalid_override", message.to_owned());
+        if item.kind != Kind::Event {
+            return Err(ContentError::invalid("field_not_allowed", "`series_id` is for events."));
+        }
+        let occurrence =
+            occurrence.ok_or_else(|| invalid("An override needs `occurrence`: the original start it replaces."))?;
+        let series = self
+            .store
+            .get(series, false)
+            .await?
+            .filter(|s| s.kind == Kind::Event && s.space_id == item.space_id && s.series_id.is_none())
+            .ok_or_else(|| invalid("`series_id` must be a repeating event in the same space."))?;
+        let (Some(rule), Some(start)) = (series.repeat.as_deref(), series.start) else {
+            return Err(invalid("`series_id` must be a repeating event in the same space."));
+        };
+        let rule: Rule = rule.parse().map_err(|e| {
+            ContentError::invalid("invalid_override", format!("The series' `repeat` can't be followed ({e})."))
+        })?;
+        let tz = series.timezone.as_deref().and_then(|t| TimeZone::get(t).ok());
+        if !repeat::is_occurrence(start, &rule, tz.as_ref(), occurrence) {
+            return Err(invalid("`occurrence` isn't one of the series' occurrences."));
+        }
+        if item.repeat.is_some() || !item.skip.is_empty() {
+            return Err(invalid("An override is one occurrence: it can't repeat or skip."));
+        }
+        item.series_id = Some(series.id);
+        item.occurrence = Some(occurrence);
+        Ok(())
+    }
+
+    /// The rules for repeating items, after a patch was applied to `item`:
+    ///
+    /// - A repeating task needs a date; `occurrence` tracks the rule date it
+    ///   stands for (re-anchored when `repeat` changes).
+    /// - Completing (`done`) or skipping (`cancelled`) it records a check-in
+    ///   and moves it to the next occurrence, still `todo`; when the rule has
+    ///   ended, it stays completed. A check-in that already exists (another
+    ///   device completed the same occurrence) changes nothing; one for a past
+    ///   occurrence is recorded without moving the task.
+    ///
+    /// Returns the check-in to save with the item.
+    async fn repeat_rules(
+        &self,
+        item: &mut Item,
+        patch: &ItemPatch,
+        at: &Hlc,
+        by: Option<Uuid>,
+        creating: bool,
+    ) -> Result<Option<Checkin>> {
+        if item.kind == Kind::Event {
+            if !creating && (patch.series_id.is_some() || patch.occurrence.is_some()) {
+                return Err(ContentError::invalid(
+                    "invalid_override",
+                    "An override stays tied to its occurrence: delete it and create a new one.",
+                ));
+            }
+            if item.series_id.is_some() && (item.repeat.is_some() || !item.skip.is_empty()) {
+                return Err(ContentError::invalid(
+                    "invalid_override",
+                    "An override is one occurrence: it can't repeat or skip.",
+                ));
+            }
+            return Ok(None);
+        }
+        if item.kind != Kind::Task {
+            if patch.occurrence.is_some() || patch.series_id.is_some() {
+                return Err(ContentError::invalid(
+                    "field_not_allowed",
+                    "`occurrence` and `series_id` are for tasks and events.",
+                ));
+            }
+            return Ok(None);
+        }
+        if patch.series_id.is_some() {
+            return Err(ContentError::invalid("field_not_allowed", "`series_id` is for events."));
+        }
+        let completing = matches!(patch.status, Some(Some(Status::Done | Status::Cancelled)));
+        let Some(rule_text) = item.repeat.clone() else {
+            item.occurrence = None;
+            item.repeat_from = None;
+            if patch.occurrence.is_some() {
+                return Err(ContentError::invalid("not_repeating", "`occurrence` is for repeating tasks."));
+            }
+            return Ok(None);
+        };
+        let date = item.scheduled.or(item.due).ok_or_else(|| {
+            ContentError::invalid("repeat_needs_date", "A repeating task needs a date (`scheduled` or `due`).")
+        })?;
+        if patch.repeat.is_some() || item.occurrence.is_none() {
+            item.occurrence = Some(date);
+        }
+        if patch.occurrence.is_some() && !completing {
+            return Err(ContentError::invalid(
+                "occurrence_needs_status",
+                "`occurrence` names the occurrence you complete: send it with `status`.",
+            ));
+        }
+        if !completing {
+            return Ok(None);
+        }
+        let reopen = |item: &mut Item| {
+            item.status = Some(Status::Todo);
+            item.completed = None;
+        };
+        let current = item.occurrence.unwrap_or(date);
+        let target = patch.occurrence.unwrap_or(current);
+        let day = repeat::to_civil(target, None).date();
+        if self.store.checkin_exists(item.id, day).await? {
+            reopen(item);
+            return Ok(None);
+        }
+        let recorded_at =
+            Timestamp::from_millisecond(i64::try_from(at.ms).unwrap_or(i64::MAX)).unwrap_or_else(|_| Timestamp::now());
+        let checkin = Checkin {
+            id: Checkin::id_for(item.id, day),
+            item_id: item.id,
+            day,
+            state: if patch.status == Some(Some(Status::Done)) { CheckinState::Done } else { CheckinState::Skipped },
+            amount: None,
+            note: None,
+            by_user: by,
+            at: recorded_at,
+            clock: at.to_string(),
+        };
+        if day != repeat::to_civil(current, None).date() {
+            // A past occurrence: remember it, the task stays where it is.
+            reopen(item);
+            return Ok(Some(checkin));
+        }
+        // Rules saved before M8 were barely checked: ask for a valid one.
+        let mut rule: Rule = rule_text.parse().map_err(|e| {
+            ContentError::invalid(
+                "invalid_repeat",
+                format!("This task's `repeat` can't be followed ({e}): set a new one."),
+            )
+        })?;
+        let tz = match by {
+            Some(user) => self.settings(user).await?.timezone.and_then(|t| TimeZone::get(&t).ok()),
+            None => None,
+        };
+        let completed_on = repeat::today(&tz.unwrap_or(TimeZone::UTC), recorded_at);
+        let from_completion = item.repeat_from == Some(RepeatFrom::Completion);
+        if let Some(next) = repeat::next_for_task(current, &rule, from_completion, completed_on) {
+            let days = repeat::days_between(current, next);
+            if item.scheduled.is_some() {
+                item.scheduled = Some(next);
+                item.due = item.due.and_then(|d| repeat::shift_days(d, days));
+            } else {
+                item.due = Some(next);
+            }
+            item.occurrence = Some(next);
+            // COUNT counts from the current occurrence: one used up.
+            if let Some(count) = rule.count {
+                rule.count = Some(count.saturating_sub(1).max(1));
+                item.repeat = Some(rule.to_string());
+            }
+            reopen(item);
+        }
+        Ok(Some(checkin))
     }
 
     /// Apply `patch`. With `if_match`, fails with [`ContentError::Conflict`]
     /// unless the item still has that etag, so edits made elsewhere are never
     /// silently overwritten.
-    pub async fn update(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>) -> Result<Item> {
+    pub async fn update(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>, by: Uuid) -> Result<Item> {
         let _guard = self.write_lock.lock().await;
-        self.update_inner(id, patch, if_match, &self.clock.now()).await
+        self.update_inner(id, patch, if_match, &self.clock.now(), Some(by)).await
     }
 
     /// Update (caller holds the write lock), stamping the written fields
     /// with `at`.
-    async fn update_inner(&self, id: Uuid, patch: ItemPatch, if_match: Option<&str>, at: &Hlc) -> Result<Item> {
+    async fn update_inner(
+        &self,
+        id: Uuid,
+        patch: ItemPatch,
+        if_match: Option<&str>,
+        at: &Hlc,
+        by: Option<Uuid>,
+    ) -> Result<Item> {
         let mut item = self.store.get(id, true).await?.ok_or(ContentError::NotFound)?;
         if if_match.is_some_and(|expected| expected != item.etag) {
             return Err(ContentError::Conflict);
@@ -289,13 +481,23 @@ impl Content {
         if item.kind == Kind::Event && item.start.is_none() {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
         }
+        let checkin = self.repeat_rules(&mut item, &patch, at, by, false).await?;
+        let mut fields = patch.fields();
+        if checkin.is_some() {
+            // Completing moved the task: its dates and rule were written too.
+            for f in ["due", "scheduled", "repeat", "completed"] {
+                if !fields.contains(&f) {
+                    fields.push(f);
+                }
+            }
+        }
         item.updated_at = now();
         if space != from_space {
             let moving = self.store.descendants(id).await?;
             self.store.move_to_space(&moving, space).await?;
             self.notify(Changed::Space(from_space));
         }
-        let item = self.store.save(&item, &patch.fields(), at).await?;
+        let item = self.store.save(&item, &fields, at, checkin.as_slice()).await?;
         self.notify(Changed::Space(item.space_id));
         Ok(item)
     }
@@ -324,7 +526,7 @@ impl Content {
     /// Store `item` as it is (an import): overwrite the row if this id is
     /// already in the same space. Not for ids that were deleted or that belong
     /// to another space. Stamps every field with the server clock.
-    pub async fn import_item(&self, item: &Item) -> Result<Imported> {
+    pub async fn import_item(&self, item: &Item, checkins: &[(Date, CheckinState)]) -> Result<Imported> {
         let _guard = self.write_lock.lock().await;
         if self.store.is_deleted(item.id).await? {
             return Ok(Imported::Deleted);
@@ -333,7 +535,22 @@ impl Content {
         if existing.as_ref().is_some_and(|e| e.space_id != item.space_id) {
             return Ok(Imported::OtherSpace);
         }
-        self.store.save(item, FIELDS, &self.clock.now()).await?;
+        let at = self.clock.now();
+        let checkins: Vec<Checkin> = checkins
+            .iter()
+            .map(|&(day, state)| Checkin {
+                id: Checkin::id_for(item.id, day),
+                item_id: item.id,
+                day,
+                state,
+                amount: None,
+                note: None,
+                by_user: None,
+                at: item.updated_at,
+                clock: at.to_string(),
+            })
+            .collect();
+        self.store.save(item, FIELDS, &at, &checkins).await?;
         self.notify(Changed::Space(item.space_id));
         Ok(if existing.is_some() { Imported::Updated } else { Imported::Created })
     }
@@ -356,6 +573,83 @@ impl Content {
     /// Tell `user`'s devices their spaces changed (they pull, and resync).
     pub fn spaces_changed(&self, user: Uuid) {
         self.notify(Changed::Spaces(user));
+    }
+
+    /// Replace each repeating event (a series) in `items` by its occurrences
+    /// between `from` and `to` (a day of slack each side; callers apply the
+    /// exact day rules), leaving out skipped and overridden ones. Each entry
+    /// has `occurrence` set to its original start. Other items stay as they
+    /// are.
+    pub async fn expand_series(&self, items: Vec<Item>, from: Option<Date>, to: Option<Date>) -> Result<Vec<Item>> {
+        let series: Vec<Uuid> =
+            items.iter().filter(|i| i.repeat.is_some() && i.series_id.is_none()).map(|i| i.id).collect();
+        if series.is_empty() {
+            return Ok(items);
+        }
+        let overridden = self.store.overridden(&series).await?;
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let (Some(rule), Some(start), None) = (item.repeat.as_deref(), item.start, item.series_id) else {
+                out.push(item);
+                continue;
+            };
+            let Ok(rule) = rule.parse::<Rule>() else {
+                out.push(item);
+                continue;
+            };
+            let tz = item.timezone.as_deref().and_then(|t| TimeZone::get(t).ok());
+            let year = jiff::ToSpan::days(366);
+            let (from, to) = match (from, to) {
+                (Some(f), Some(t)) => (f, t),
+                (Some(f), None) => (f, f.checked_add(year).unwrap_or(f)),
+                (None, Some(t)) => (t.checked_sub(year).unwrap_or(t), t),
+                (None, None) => {
+                    out.push(item);
+                    continue;
+                }
+            };
+            let lo = from.yesterday().unwrap_or(from).to_datetime(jiff::civil::Time::midnight());
+            let hi = to.tomorrow().unwrap_or(to).to_datetime(jiff::civil::Time::MAX);
+            let civil = |w: When| repeat::to_civil(w, tz.as_ref());
+            let not_happening: Vec<jiff::civil::DateTime> = item
+                .skip
+                .iter()
+                .copied()
+                .chain(overridden.iter().filter(|(s, _)| *s == item.id).filter_map(|(_, o)| o.parse().ok()))
+                .map(civil)
+                .collect();
+            let first = civil(start);
+            for occurrence in repeat::occurrences(start, &rule, tz.as_ref(), lo, hi) {
+                let at = civil(occurrence);
+                if not_happening.contains(&at) {
+                    continue;
+                }
+                // The end keeps its distance from the start.
+                let end = match (item.end, first.until(at)) {
+                    (Some(end), Ok(span)) => {
+                        civil(end).checked_add(span).ok().and_then(|e| repeat::from_civil(end, e, tz.as_ref()))
+                    }
+                    _ => None,
+                };
+                out.push(Item { start: Some(occurrence), end, occurrence: Some(occurrence), ..item.clone() });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The next occurrences of a repeating task from its current one, up to
+    /// `to`, at most `limit`.
+    pub fn task_occurrences(&self, task: &Item, to: Date, limit: usize) -> Vec<When> {
+        let (Some(rule), Some(current)) = (task.repeat.as_deref(), task.occurrence) else { return Vec::new() };
+        let Ok(rule) = rule.parse::<Rule>() else { return Vec::new() };
+        let from = repeat::to_civil(current, None);
+        let to = to.to_datetime(jiff::civil::Time::MAX);
+        repeat::occurrences(current, &rule, None, from, to).into_iter().take(limit).collect()
+    }
+
+    /// A task's check-ins between two days (open ends allowed).
+    pub async fn checkins(&self, item: Uuid, from: Option<Date>, to: Option<Date>) -> Result<Vec<Checkin>> {
+        Ok(self.store.checkins_of(item, from, to).await?)
     }
 
     /// Clear delete markers older than `days`; devices whose cursor is older
