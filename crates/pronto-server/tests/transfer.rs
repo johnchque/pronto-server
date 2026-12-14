@@ -95,7 +95,7 @@ async fn import_reads_a_vault_without_changing_it(pool: PgPool) {
     assert_eq!(tulips["id"], TULIPS_ID, "the original keeps its id");
     assert_ne!(tasks["items"][2]["id"], TULIPS_ID, "the copy gets its own");
     assert_eq!(tulips["project_id"], garden["id"]);
-    assert_eq!((tulips["due"].as_str(), tulips["duration_minutes"].as_u64()), (Some("2026-10-01"), Some(45)));
+    assert_eq!((tulips["due"].as_str(), tulips["estimated_duration"].as_str()), (Some("2026-10-01"), Some("PT45M")));
     assert_eq!(tulips["extra"], json!({ "mood": "hopeful" }));
     assert_eq!(tulips["body"], "Red ones.\n");
     assert_eq!(tasks["items"][0]["project_id"], beds["id"]);
@@ -169,11 +169,11 @@ async fn export_writes_a_vault(pool: PgPool) {
     let report = create(
         "tasks",
         json!({ "title": "Report", "project_id": work, "section": "Now", "due": "2026-12-20",
-                "duration_minutes": 90, "tags": ["writing"], "extra": { "reviewer": "ana" } }),
+                "estimated_duration": "PT1H30M", "tags": ["writing"], "extra": { "reviewer": "ana" } }),
     )
     .await;
     create("tasks", json!({ "title": "Outline", "parent_id": report })).await;
-    create("events", json!({ "title": "Review", "project_id": work, "start": "2026-12-21T10:00" })).await;
+    create("events", json!({ "title": "Review", "project_id": work, "start": "2026-12-21T10:00:00" })).await;
     create("notes", json!({ "title": "Q1: goals / budget" })).await;
     create("notes", json!({ "title": "Plan" })).await;
     create("notes", json!({ "title": "Plan", "body": "The second one.\n" })).await;
@@ -203,7 +203,7 @@ async fn export_writes_a_vault(pool: PgPool) {
     assert!(project.ends_with("---\nOverview.\n"), "{project}");
     let task = &files["john/work/Report.md"];
     assert!(task.starts_with(&format!("---\nid: {report}\ntype: task\nstatus: todo\n")), "{task}");
-    assert!(task.contains("due: 2026-12-20\nduration: 1h30m\nsection: Now\n"), "{task}");
+    assert!(task.contains("due: 2026-12-20\nestimated_duration: 1h30m\nsection: Now\n"), "{task}");
     assert!(task.contains("tags:\n- writing\n") && task.contains("reviewer: ana\n"), "{task}");
     assert!(!task.contains("title:"), "the title is the file name");
     assert!(files["john/work/Outline.md"].contains(&format!("parent: {report}\n")));
@@ -264,7 +264,11 @@ async fn export_and_import_round_trip(pool: PgPool) {
 async fn repeating_items_and_their_history_round_trip(pool: PgPool) {
     let (s, t) = server_with_user(pool).await;
     let gym = s
-        .post("/api/v1/tasks", Some(&t), json!({ "title": "Gym", "scheduled": "2027-01-04", "repeat": "FREQ=WEEKLY" }))
+        .post(
+            "/api/v1/tasks",
+            Some(&t),
+            json!({ "title": "Gym", "start": "2027-01-04", "recurrence_rule": "FREQ=WEEKLY" }),
+        )
         .await
         .body;
     let url = format!("/api/v1/tasks/{}", gym["id"].as_str().unwrap());
@@ -274,8 +278,8 @@ async fn repeating_items_and_their_history_round_trip(pool: PgPool) {
         .post(
             "/api/v1/events",
             Some(&t),
-            json!({ "title": "Standup", "start": "2027-01-04T09:00", "repeat": "FREQ=DAILY",
-                    "skip": ["2027-01-05T09:00"] }),
+            json!({ "title": "Standup", "start": "2027-01-04T09:00:00", "recurrence_rule": "FREQ=DAILY",
+                    "excluded_recurrence_ids": ["2027-01-05T09:00:00"] }),
         )
         .await
         .body;
@@ -283,8 +287,8 @@ async fn repeating_items_and_their_history_round_trip(pool: PgPool) {
         .post(
             "/api/v1/events",
             Some(&t),
-            json!({ "title": "Standup moved", "start": "2027-01-06T11:00", "series_id": standup["id"],
-                    "occurrence": "2027-01-06T09:00" }),
+            json!({ "title": "Standup moved", "start": "2027-01-06T11:00:00", "series_id": standup["id"],
+                    "recurrence_id": "2027-01-06T09:00:00" }),
         )
         .await;
     assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
@@ -293,9 +297,9 @@ async fn repeating_items_and_their_history_round_trip(pool: PgPool) {
     export(&s.pool, dir.path(), Some("john")).await.unwrap();
     let files = snapshot(dir.path());
     let gym_file = &files["john/Inbox/Gym.md"];
-    assert!(gym_file.contains("occurrence: 2027-01-18"), "{gym_file}");
+    assert!(gym_file.contains("recurrence_id: 2027-01-18"), "{gym_file}");
     assert!(gym_file.contains("done:\n- 2027-01-04\nskipped:\n- 2027-01-11"), "{gym_file}");
-    assert!(files["john/Inbox/Standup.md"].contains("skip:\n- 2027-01-05T09:00"));
+    assert!(files["john/Inbox/Standup.md"].contains("excluded_recurrence_ids:\n- 2027-01-05T09:00:00"));
     assert!(files["john/Inbox/Standup moved.md"].contains(&format!("series: {}", standup["id"].as_str().unwrap())));
 
     // Into another account (with new ids): the same week, the same history.
@@ -327,7 +331,7 @@ async fn repeating_items_and_their_history_round_trip(pool: PgPool) {
     assert_eq!(history.as_array().unwrap().len(), 2, "{history}");
     let week = s.get("/api/v1/events?from=2027-01-04&to=2027-01-07", &ana).await.body;
     let starts: Vec<&str> = week["items"].as_array().unwrap().iter().map(|e| e["start"].as_str().unwrap()).collect();
-    assert_eq!(starts, ["2027-01-04T09:00", "2027-01-06T11:00", "2027-01-07T09:00"]);
+    assert_eq!(starts, ["2027-01-04T09:00:00", "2027-01-06T11:00:00", "2027-01-07T09:00:00"]);
 }
 
 #[sqlx::test]
@@ -376,7 +380,7 @@ async fn habits_and_their_log_round_trip(pool: PgPool) {
     let habits = s.get("/api/v1/habits?include=body", &ana).await.body;
     let run = habits["items"].as_array().unwrap().iter().find(|h| h["title"] == "Run").unwrap();
     assert_eq!(
-        (run["times"].clone(), run["period"].clone(), run["repeat"].clone()),
+        (run["times"].clone(), run["period"].clone(), run["recurrence_rule"].clone()),
         (json!(3), json!("week"), Value::Null)
     );
     assert_eq!(run["body"], "Easy pace.\n");
@@ -386,6 +390,6 @@ async fn habits_and_their_log_round_trip(pool: PgPool) {
         (Some("2026-11-30"), json!(5), Some("rainy"))
     );
     let stretch = habits["items"].as_array().unwrap().iter().find(|h| h["title"] == "Stretch").unwrap();
-    assert_eq!(stretch["repeat"], "FREQ=DAILY", "no schedule: daily");
+    assert_eq!(stretch["recurrence_rule"], "FREQ=DAILY", "no schedule: daily");
     assert!(stretch["body"].as_str().unwrap().contains("- someday done"), "the unreadable log stays in the body");
 }

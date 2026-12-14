@@ -80,7 +80,7 @@ signup may answer `503 busy` with `Retry-After`.
 | `GET /{collection}/{id}`    | user  | One, with its Markdown `body`                       |
 | `PATCH /{collection}/{id}`  | user  | Change fields; absent = keep, `null` = clear; `space_id` moves it (and everything under it) to another space |
 | `DELETE /{collection}/{id}` | user  | Delete it (a project with its contents, a task with its subtasks) |
-| `GET /tasks/{id}/checkins`  | user  | A repeating task's history: days done or skipped    |
+| `GET/PUT/DELETE /tasks/{id}/checkins…` | user | A repeating task's history: days done or skipped; correct a day |
 | `GET /tasks/{id}/occurrences?to=` | user | A repeating task's next dates                  |
 | `GET /habits/due`           | user  | The habits due today (or `day=`), with their check-ins |
 | `PUT/DELETE /habits/{id}/checkins/{day}` | user | Check in for a day (`{state, amount?, note?}`), or undo it |
@@ -89,14 +89,19 @@ signup may answer `503 busy` with `Retry-After`.
 
 A session is `{token, device, user}`. The token is shown only once.
 
-Each resource has its own type: a **Task** has `status`, `priority`, `due`,
-`scheduled`, `duration_minutes`, `completed`, `parent_id`; an **Event** has `start` (required),
-`end`, `timezone`, `location`; a **Project** has `color` and `sections`; a
-**Note** has neither. All have `id`, `title`, `space_id`, `project_id`,
-`tags`, `extra` (your own properties), `etag` and `updated_at`.
-Dates are `2026-12-05`, `2026-12-05T09:00` (local) or `2026-12-05T09:00:00Z`.
-Setting a task's `status` to `done` stamps `completed`. Unknown fields are
-rejected (`400 invalid_body`), so typos never pass silently.
+Each resource has its own type, following iCalendar with JSCalendar's names:
+a **Task** has `status`, `priority`, `start`, `due`, `time_zone`,
+`estimated_duration`, `completed_at`, `parent_id`; an **Event** has `start`
+(required), `duration`, `time_zone`, `location`; both can repeat
+(`recurrence_rule`, an RRULE) and have a `uid`. A **Project** has `color` and
+`sections`; a **Note** has neither; a **Habit** has a schedule and a goal.
+All have `id`, `title`, `space_id`, `project_id`, `tags`, `extra` (your own
+properties), `etag`, `created_at` and `updated_at`. Dates are ISO 8601:
+`2026-12-05` (all day) or `2026-12-05T09:00:00`, local in the item's
+`time_zone` (floating without one); durations are `PT45M`, `P1D`; instants
+(`…_at`) are UTC. Setting a task's `status` to `done` stamps `completed_at`.
+Unknown fields are rejected (`400 invalid_body`), so typos never pass
+silently.
 
 **Lists** return `{items, next_cursor}`; pass `next_cursor` back as `cursor`
 (`limit` 1–500, default 100). Bodies are left out unless `include=body`.
@@ -106,13 +111,13 @@ lists. For example:
 | Screen | Requests |
 |---|---|
 | Inbox | `GET /tasks?status=todo&project_id=none` |
-| Today (+ overdue) | `GET /tasks?status=todo&date_to=<today>&tz=…` and `GET /events?from=<today>&to=<today>&tz=…` |
-| This week | `GET /tasks?status=todo&date_from=<mon>&date_to=<sun>&tz=…` |
+| Today (+ overdue) | `GET /tasks?status=todo&to=<today>&time_zone=…` and `GET /events?from=<today>&to=<today>&time_zone=…` |
+| This week | `GET /tasks?status=todo&from=<mon>&to=<sun>&time_zone=…` |
 | A project | `GET /projects/{id}` + `GET /tasks?project_id={id}` (and `/events`, `/notes`, `/projects`) |
 | A section | `GET /tasks?project_id={id}&section=Packing` (`section=none` for unsectioned) |
 
-A task's date is `scheduled`, else `due`; date bounds use the time zone in
-`tz` (default: your `timezone` setting, else UTC) so "today" is your today. Task sorting: `sort=date`
+A task's date is `start`, else `due`; date bounds use the zone in
+`time_zone` (default: your `time_zone` setting, else UTC) so "today" is your today. Task sorting: `sort=date`
 (default), `priority`, `created` or `title`. **Search** returns items of any
 kind, tagged with `kind`; it matches every word, treats the last as a prefix
 and ignores accents; `snippet` marks hits with `<mark>…</mark>`.

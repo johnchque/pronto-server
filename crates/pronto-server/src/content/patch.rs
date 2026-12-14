@@ -3,14 +3,15 @@
 //! PATCH semantics follow JSON Merge Patch: a field that is absent is left
 //! alone, a field set to `null` is cleared, any other value replaces it.
 
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::model::recurrence::Rule;
-use jiff::civil::Date;
-
-use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
+use crate::model::{Duration, Kind, Period, Priority, RepeatFrom, Status, TimeInput, When};
 use crate::vault::KNOWN_PROPERTIES;
 
 use super::{ContentError, Item};
@@ -33,37 +34,43 @@ pub struct ItemPatch {
     pub status: Nullable<Status>,
     #[serde(default, deserialize_with = "nullable")]
     pub priority: Nullable<Priority>,
+    /// Tasks and events.
     #[serde(default, deserialize_with = "nullable")]
-    pub due: Nullable<When>,
+    pub start: Nullable<TimeInput>,
+    /// Tasks.
     #[serde(default, deserialize_with = "nullable")]
-    pub scheduled: Nullable<When>,
+    pub due: Nullable<TimeInput>,
     #[serde(default, deserialize_with = "nullable")]
-    pub duration_minutes: Nullable<u32>,
+    pub time_zone: Nullable<String>,
+    /// Events.
     #[serde(default, deserialize_with = "nullable")]
-    pub completed: Nullable<When>,
+    pub duration: Nullable<Duration>,
+    /// Tasks.
     #[serde(default, deserialize_with = "nullable")]
-    pub start: Nullable<When>,
+    pub estimated_duration: Nullable<Duration>,
     #[serde(default, deserialize_with = "nullable")]
-    pub end: Nullable<When>,
-    #[serde(default, deserialize_with = "nullable")]
-    pub timezone: Nullable<String>,
+    pub completed_at: Nullable<Timestamp>,
     #[serde(default, deserialize_with = "nullable")]
     pub location: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
-    pub repeat: Nullable<String>,
+    pub recurrence_rule: Nullable<String>,
     /// Tasks: what the next date counts from.
     #[serde(default, deserialize_with = "nullable")]
-    pub repeat_from: Nullable<RepeatFrom>,
+    pub recurrence_from: Nullable<RepeatFrom>,
     /// Events: occurrences of the series that don't happen (replaces the
     /// list).
-    pub skip: Option<Vec<When>>,
+    pub excluded_recurrence_ids: Option<Vec<When>>,
+    /// Events: extra occurrences (replaces the list).
+    pub recurrence_dates: Option<Vec<When>>,
     /// Tasks: with `status` done/cancelled, the occurrence being completed
     /// (default: the current one). Events, on create: the original start of
     /// the occurrence this override replaces (with `series_id`).
-    pub occurrence: Option<When>,
+    pub recurrence_id: Option<When>,
     /// Events, on create: the series this event overrides one occurrence of.
     pub series_id: Option<Uuid>,
-    /// Habits: "`times` per `period`" (instead of `repeat`).
+    /// Tasks and events, on create: the iCalendar `UID` (default: the id).
+    pub uid: Option<String>,
+    /// Habits: "`times` per `period`" (instead of `recurrence_rule`).
     #[serde(default, deserialize_with = "nullable")]
     pub times: Nullable<u32>,
     #[serde(default, deserialize_with = "nullable")]
@@ -98,17 +105,17 @@ pub const FIELDS: &[&str] = &[
     "section",
     "status",
     "priority",
-    "due",
-    "scheduled",
-    "duration_minutes",
-    "completed",
     "start",
-    "end",
-    "timezone",
+    "due",
+    "time_zone",
+    "duration",
+    "estimated_duration",
+    "completed_at",
     "location",
-    "repeat",
-    "repeat_from",
-    "skip",
+    "recurrence_rule",
+    "recurrence_from",
+    "excluded_recurrence_ids",
+    "recurrence_dates",
     "times",
     "period",
     "goal",
@@ -123,7 +130,7 @@ pub const FIELDS: &[&str] = &[
 
 impl ItemPatch {
     /// The fields this patch writes. Setting `status` also writes
-    /// `completed` (it stamps or clears it).
+    /// `completed_at` (it stamps or clears it).
     pub fn fields(&self) -> Vec<&'static str> {
         let set = [
             ("title", self.title.is_some()),
@@ -134,17 +141,17 @@ impl ItemPatch {
             ("section", self.section.is_some()),
             ("status", self.status.is_some()),
             ("priority", self.priority.is_some()),
-            ("due", self.due.is_some()),
-            ("scheduled", self.scheduled.is_some()),
-            ("duration_minutes", self.duration_minutes.is_some()),
-            ("completed", self.completed.is_some() || self.status.is_some()),
             ("start", self.start.is_some()),
-            ("end", self.end.is_some()),
-            ("timezone", self.timezone.is_some()),
+            ("due", self.due.is_some()),
+            ("time_zone", self.time_zone.is_some()),
+            ("duration", self.duration.is_some()),
+            ("estimated_duration", self.estimated_duration.is_some()),
+            ("completed_at", self.completed_at.is_some() || self.status.is_some()),
             ("location", self.location.is_some()),
-            ("repeat", self.repeat.is_some()),
-            ("repeat_from", self.repeat_from.is_some()),
-            ("skip", self.skip.is_some()),
+            ("recurrence_rule", self.recurrence_rule.is_some()),
+            ("recurrence_from", self.recurrence_from.is_some()),
+            ("excluded_recurrence_ids", self.excluded_recurrence_ids.is_some()),
+            ("recurrence_dates", self.recurrence_dates.is_some()),
             ("times", self.times.is_some()),
             ("period", self.period.is_some()),
             ("goal", self.goal.is_some()),
@@ -170,17 +177,17 @@ impl ItemPatch {
             "section" => self.section = None,
             "status" => self.status = None,
             "priority" => self.priority = None,
-            "due" => self.due = None,
-            "scheduled" => self.scheduled = None,
-            "duration_minutes" => self.duration_minutes = None,
-            "completed" => self.completed = None,
             "start" => self.start = None,
-            "end" => self.end = None,
-            "timezone" => self.timezone = None,
+            "due" => self.due = None,
+            "time_zone" => self.time_zone = None,
+            "duration" => self.duration = None,
+            "estimated_duration" => self.estimated_duration = None,
+            "completed_at" => self.completed_at = None,
             "location" => self.location = None,
-            "repeat" => self.repeat = None,
-            "repeat_from" => self.repeat_from = None,
-            "skip" => self.skip = None,
+            "recurrence_rule" => self.recurrence_rule = None,
+            "recurrence_from" => self.recurrence_from = None,
+            "excluded_recurrence_ids" => self.excluded_recurrence_ids = None,
+            "recurrence_dates" => self.recurrence_dates = None,
             "times" => self.times = None,
             "period" => self.period = None,
             "goal" => self.goal = None,
@@ -193,6 +200,12 @@ impl ItemPatch {
             "extra" => self.extra = None,
             _ => {}
         }
+    }
+
+    /// Whether `start` or `due` was sent as an instant (`…Z`), which needs a
+    /// zone to become local time.
+    pub fn has_instants(&self) -> bool {
+        [self.start, self.due].iter().any(|v| matches!(v, Some(Some(TimeInput::Instant(_)))))
     }
 }
 
@@ -220,9 +233,32 @@ pub fn clean_title(raw: &str) -> Result<String, ContentError> {
     Ok(title)
 }
 
+/// An IANA zone, and its canonical name.
+pub fn zone(name: &str) -> Result<(TimeZone, String), ContentError> {
+    let invalid = || {
+        ContentError::invalid(
+            "invalid_time_zone",
+            format!("Unknown time zone {name:?}; use an IANA name like Europe/Berlin."),
+        )
+    };
+    let tz = TimeZone::get(name.trim()).map_err(|_| invalid())?;
+    let canonical = tz.iana_name().ok_or_else(invalid)?.to_owned();
+    Ok((tz, canonical))
+}
+
+/// A sorted list without repeats.
+fn sorted(list: &[When]) -> Vec<When> {
+    let mut list = list.to_vec();
+    list.sort();
+    list.dedup();
+    list
+}
+
 /// Apply every field of `p` except `title`, `space_id` and `project_id`, which
-/// the caller checks and sets (they depend on other items).
-pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
+/// the caller checks and sets (they depend on other items). `fallback_zone`
+/// is the zone for times sent as instants when the item has none (the
+/// user's); the item then takes that zone, so the wall-clock time stays.
+pub fn apply(doc: &mut Item, p: &ItemPatch, fallback_zone: &TimeZone) -> Result<(), ContentError> {
     use Kind::{Event, Habit, Note, Project, Task};
     let kind = doc.kind;
 
@@ -235,71 +271,82 @@ pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
         check_kind(kind, "priority", &[Task])?;
         doc.priority = *v;
     }
+    if let Some(v) = &p.time_zone {
+        check_kind(kind, "time_zone", &[Task, Event])?;
+        doc.time_zone = match clean_text(v) {
+            None => None,
+            Some(name) => Some(zone(&name)?.1),
+        };
+    }
+    // Times sent as instants become local time in the item's zone.
+    if p.has_instants() && doc.time_zone.is_none() {
+        doc.time_zone = fallback_zone.iana_name().map(str::to_owned);
+    }
+    let item_zone = match doc.time_zone.as_deref() {
+        Some(name) => zone(name)?.0,
+        None => fallback_zone.clone(),
+    };
+    if let Some(v) = &p.start {
+        check_kind(kind, "start", &[Task, Event])?;
+        doc.start = v.map(|t| t.resolve(&item_zone));
+    }
     if let Some(v) = &p.due {
         check_kind(kind, "due", &[Task])?;
-        doc.due = *v;
+        doc.due = v.map(|t| t.resolve(&item_zone));
     }
-    if let Some(v) = &p.scheduled {
-        check_kind(kind, "scheduled", &[Task])?;
-        doc.scheduled = *v;
-    }
-    if let Some(v) = &p.duration_minutes {
-        check_kind(kind, "duration_minutes", &[Task])?;
-        if v.is_some_and(|m| !(1..=crate::model::duration::MAX_MINUTES).contains(&m)) {
-            return Err(ContentError::invalid(
-                "invalid_duration",
-                "`duration_minutes` must be between 1 and 10080 (one week).",
-            ));
+    if let Some(v) = &p.duration {
+        check_kind(kind, "duration", &[Event])?;
+        if v.is_some_and(|d| d.nominal_seconds() > 366 * 86_400) {
+            return Err(ContentError::invalid("invalid_duration", "`duration` can be at most P366D."));
         }
         doc.duration = *v;
+    }
+    if let Some(v) = &p.estimated_duration {
+        check_kind(kind, "estimated_duration", &[Task])?;
+        if v.is_some_and(|d| !(60..=7 * 86_400).contains(&d.nominal_seconds())) {
+            return Err(ContentError::invalid(
+                "invalid_duration",
+                "`estimated_duration` must be from PT1M to P7D (one week).",
+            ));
+        }
+        doc.estimated_duration = *v;
     }
     if let Some(v) = &p.parent_id {
         check_kind(kind, "parent_id", &[Task])?;
         doc.parent_id = *v;
     }
-    if let Some(v) = &p.start {
-        check_kind(kind, "start", &[Event])?;
-        doc.start = *v;
-    }
-    if let Some(v) = &p.end {
-        check_kind(kind, "end", &[Event])?;
-        doc.end = *v;
-    }
-    if let Some(v) = &p.timezone {
-        check_kind(kind, "timezone", &[Event])?;
-        doc.timezone = clean_text(v);
-    }
     if let Some(v) = &p.location {
         check_kind(kind, "location", &[Event])?;
         doc.location = clean_text(v);
     }
-    if let Some(v) = &p.repeat {
-        check_kind(kind, "repeat", &[Task, Event, Habit])?;
+    if let Some(v) = &p.recurrence_rule {
+        check_kind(kind, "recurrence_rule", &[Task, Event, Habit])?;
         // Stored in canonical form, so it reads the same in every calendar.
-        doc.repeat = match clean_text(v) {
+        doc.recurrence_rule = match clean_text(v) {
             None => None,
             Some(text) => Some(
                 text.parse::<Rule>()
                     .map_err(|e| {
                         ContentError::invalid(
-                            "invalid_repeat",
-                            format!("`repeat` must be an RRULE like `FREQ=WEEKLY;BYDAY=MO`: {e}"),
+                            "invalid_recurrence_rule",
+                            format!("`recurrence_rule` must be an RRULE like `FREQ=WEEKLY;BYDAY=MO`: {e}"),
                         )
                     })?
                     .to_string(),
             ),
         };
     }
-    if let Some(v) = &p.repeat_from {
-        check_kind(kind, "repeat_from", &[Task])?;
-        doc.repeat_from = *v;
+    if let Some(v) = &p.recurrence_from {
+        check_kind(kind, "recurrence_from", &[Task])?;
+        doc.recurrence_from = *v;
     }
-    if let Some(v) = &p.skip {
-        check_kind(kind, "skip", &[Event])?;
-        let mut skip = v.clone();
-        skip.sort_by_key(ToString::to_string);
-        skip.dedup();
-        doc.skip = skip;
+    if let Some(v) = &p.excluded_recurrence_ids {
+        check_kind(kind, "excluded_recurrence_ids", &[Event])?;
+        doc.excluded_recurrence_ids = sorted(v);
+    }
+    if let Some(v) = &p.recurrence_dates {
+        check_kind(kind, "recurrence_dates", &[Event])?;
+        doc.recurrence_dates = sorted(v);
     }
     if let Some(v) = &p.times {
         check_kind(kind, "times", &[Habit])?;
@@ -344,16 +391,16 @@ pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
         }
         doc.color = color;
     }
-    if let Some(v) = &p.completed {
-        check_kind(kind, "completed", &[Task])?;
-        doc.completed = *v;
+    if let Some(v) = &p.completed_at {
+        check_kind(kind, "completed_at", &[Task])?;
+        doc.completed_at = *v;
     }
     // Completing a task stamps it; reopening clears the stamp. An explicit
-    // `completed` in the same request wins.
-    if p.status.is_some() && p.completed.is_none() {
+    // `completed_at` in the same request wins.
+    if p.status.is_some() && p.completed_at.is_none() {
         match doc.status.unwrap_or_default() {
-            Status::Done | Status::Cancelled if doc.completed.is_none() => doc.completed = Some(When::now()),
-            Status::Todo => doc.completed = None,
+            Status::Done | Status::Cancelled if doc.completed_at.is_none() => doc.completed_at = Some(super::now()),
+            Status::Todo => doc.completed_at = None,
             _ => {}
         }
     }
@@ -412,12 +459,19 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
+    fn apply_utc(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
+        apply(doc, p, &TimeZone::UTC)
+    }
+
     #[test]
     fn fields_and_drop_field_cover_every_field() {
         let all = patch(serde_json::json!({
-            "title": "t", "body": "b", "space_id": "0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d", "project_id": null, "parent_id": null, "section": "s", "status": "done",
-            "priority": "low", "due": null, "scheduled": null, "duration_minutes": null, "completed": null, "start": null, "end": null,
-            "timezone": null, "location": null, "repeat": null, "repeat_from": null, "skip": [], "times": null, "period": null, "goal": null, "unit": null, "starts_on": "2026-12-14", "archived": false, "color": null, "sections": [], "tags": [], "extra": {}
+            "title": "t", "body": "b", "space_id": "0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d", "project_id": null,
+            "parent_id": null, "section": "s", "status": "done", "priority": "low", "start": null, "due": null,
+            "time_zone": null, "duration": null, "estimated_duration": null, "completed_at": null, "location": null,
+            "recurrence_rule": null, "recurrence_from": null, "excluded_recurrence_ids": [], "recurrence_dates": [],
+            "times": null, "period": null, "goal": null, "unit": null, "starts_on": "2026-12-14", "archived": false,
+            "color": null, "sections": [], "tags": [], "extra": {}
         }));
         assert_eq!(all.fields(), FIELDS);
         let mut emptied = all.clone();
@@ -426,7 +480,7 @@ mod tests {
         }
         assert!(emptied.fields().is_empty());
         let status_only = patch(serde_json::json!({ "status": "done" }));
-        assert_eq!(status_only.fields(), ["status", "completed"]);
+        assert_eq!(status_only.fields(), ["status", "completed_at"]);
     }
 
     fn new(kind: Kind) -> Item {
@@ -436,35 +490,49 @@ mod tests {
     #[test]
     fn null_clears_and_absent_keeps() {
         let mut doc = new(Kind::Task);
-        apply(&mut doc, &patch(serde_json::json!({ "due": "2026-12-05", "priority": "high" }))).unwrap();
-        apply(&mut doc, &patch(serde_json::json!({ "due": null }))).unwrap();
+        apply_utc(&mut doc, &patch(serde_json::json!({ "due": "2026-12-05", "priority": "high" }))).unwrap();
+        apply_utc(&mut doc, &patch(serde_json::json!({ "due": null }))).unwrap();
         assert_eq!(doc.due, None);
         assert_eq!(doc.priority, Some(Priority::High));
     }
 
     #[test]
+    fn instants_become_local_time_in_the_items_zone() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let mut doc = new(Kind::Event);
+        apply(&mut doc, &patch(serde_json::json!({ "start": "2026-12-05T08:00:00Z" })), &berlin).unwrap();
+        assert_eq!(doc.start.unwrap().to_string(), "2026-12-05T09:00:00");
+        assert_eq!(doc.time_zone.as_deref(), Some("Europe/Berlin"), "takes the user's zone");
+        let mut doc = new(Kind::Event);
+        let p = patch(serde_json::json!({ "start": "2026-12-05T08:00:00Z", "time_zone": "america/new_york" }));
+        apply(&mut doc, &p, &berlin).unwrap();
+        assert_eq!(doc.start.unwrap().to_string(), "2026-12-05T03:00:00");
+        assert_eq!(doc.time_zone.as_deref(), Some("America/New_York"), "canonical name");
+    }
+
+    #[test]
     fn completing_stamps_and_reopening_clears() {
         let mut doc = new(Kind::Task);
-        apply(&mut doc, &patch(serde_json::json!({ "status": "done" }))).unwrap();
-        assert!(doc.completed.is_some());
-        apply(&mut doc, &patch(serde_json::json!({ "status": "todo" }))).unwrap();
-        assert_eq!(doc.completed, None);
+        apply_utc(&mut doc, &patch(serde_json::json!({ "status": "done" }))).unwrap();
+        assert!(doc.completed_at.is_some());
+        apply_utc(&mut doc, &patch(serde_json::json!({ "status": "todo" }))).unwrap();
+        assert_eq!(doc.completed_at, None);
     }
 
     #[test]
     fn rejects_fields_for_the_wrong_kind() {
         let mut note = new(Kind::Note);
-        let err = apply(&mut note, &patch(serde_json::json!({ "due": "2026-12-05" }))).unwrap_err();
+        let err = apply_utc(&mut note, &patch(serde_json::json!({ "due": "2026-12-05" }))).unwrap_err();
         assert!(matches!(err, ContentError::Invalid { code: "field_not_allowed", .. }));
     }
 
     #[test]
     fn extra_merges_and_protects_builtins() {
         let mut doc = new(Kind::Note);
-        apply(&mut doc, &patch(serde_json::json!({ "extra": { "mood": "great", "rating": 5 } }))).unwrap();
-        apply(&mut doc, &patch(serde_json::json!({ "extra": { "mood": null } }))).unwrap();
+        apply_utc(&mut doc, &patch(serde_json::json!({ "extra": { "mood": "great", "rating": 5 } }))).unwrap();
+        apply_utc(&mut doc, &patch(serde_json::json!({ "extra": { "mood": null } }))).unwrap();
         assert_eq!(doc.extra.len(), 1);
-        assert!(apply(&mut doc, &patch(serde_json::json!({ "extra": { "due": "x" } }))).is_err());
+        assert!(apply_utc(&mut doc, &patch(serde_json::json!({ "extra": { "due": "x" } }))).is_err());
     }
 
     #[test]
@@ -472,5 +540,6 @@ mod tests {
         assert!(serde_json::from_value::<ItemPatch>(serde_json::json!({ "due": "tomorrow" })).is_err());
         assert!(serde_json::from_value::<ItemPatch>(serde_json::json!({ "priority": "p1" })).is_err());
         assert!(serde_json::from_value::<ItemPatch>(serde_json::json!({ "kind": "task" })).is_err());
+        assert!(serde_json::from_value::<ItemPatch>(serde_json::json!({ "duration": "90 minutes" })).is_err());
     }
 }

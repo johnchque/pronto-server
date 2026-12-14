@@ -1,5 +1,7 @@
-//! Habit check-ins: one per habit and day, set and removed by people (REST)
-//! or devices (sync). Like item fields, the latest edit wins, by clock.
+//! Check-ins: one per item and day, for habits and repeating tasks, set and
+//! removed by people (REST) or devices (sync). Like item fields, the latest
+//! edit wins, by clock. Setting a task's check-in corrects its history; it
+//! doesn't move the task (completing it does).
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -76,9 +78,13 @@ impl Content {
         Ok(self.store.checkins_by_id(&[id]).await?.pop())
     }
 
-    /// The habit `id`, or not found.
-    async fn habit(&self, id: Uuid) -> Result<Item> {
-        self.store.get(id, false).await?.filter(|i| i.kind == Kind::Habit).ok_or(ContentError::NotFound)
+    /// The habit or task `id` (the kinds with check-ins), or not found.
+    async fn checkin_owner(&self, id: Uuid) -> Result<Item> {
+        self.store
+            .get(id, false)
+            .await?
+            .filter(|i| matches!(i.kind, Kind::Habit | Kind::Task))
+            .ok_or(ContentError::NotFound)
     }
 
     /// Write the check-in unless a newer edit of it exists (`None` then).
@@ -90,7 +96,7 @@ impl Content {
         by: Uuid,
         at: &Hlc,
     ) -> Result<Option<Checkin>> {
-        let habit = self.habit(habit).await?;
+        let habit = self.checkin_owner(habit).await?;
         // Devices pick the day in their own zone, which can be ahead of UTC.
         let latest = jiff::tz::TimeZone::UTC.to_datetime(Timestamp::now()).date().tomorrow().unwrap_or(day);
         if day > latest {
@@ -130,7 +136,7 @@ impl Content {
         if stored.clock.parse::<Hlc>().is_ok_and(|c| c >= *at) {
             return Ok(Removal::Superseded);
         }
-        let habit = self.habit(stored.item_id).await?;
+        let habit = self.checkin_owner(stored.item_id).await?;
         self.store.delete_checkin(id, habit.space_id).await?;
         self.notify(Changed::Space(habit.space_id));
         Ok(Removal::Done)
@@ -169,7 +175,7 @@ impl Content {
                     if self.store.is_deleted(habit).await? {
                         return Ok(Status::Deleted);
                     }
-                    if !self.habit(habit).await.is_ok_and(|h| spaces.contains(&h.space_id)) {
+                    if !self.checkin_owner(habit).await.is_ok_and(|h| spaces.contains(&h.space_id)) {
                         return Err(ContentError::NotFound);
                     }
                     Ok(match self.set_checkin_inner(habit, day, change, user, &at).await? {
@@ -177,7 +183,9 @@ impl Content {
                         None => Status::Superseded,
                     })
                 }
-                (_, None) => Err(ContentError::invalid("invalid_mutation", "A check-in needs `habit_id` and `day`.")),
+                (_, None) => {
+                    Err(ContentError::invalid("invalid_mutation", "A check-in needs `item_id` and `day` in `fields`."))
+                }
             }
         }
         .await;
@@ -201,7 +209,7 @@ pub struct Due {
 
 /// The rules' view of a habit; `None` if its stored schedule can't be read.
 fn definition(habit: &Item) -> Option<HabitDef> {
-    let schedule = match (&habit.repeat, habit.times, habit.period) {
+    let schedule = match (&habit.recurrence_rule, habit.times, habit.period) {
         (Some(_), ..) => Schedule::Days(habit.rule()?),
         (None, Some(times), Some(period)) => Schedule::Times(times, period),
         _ => return None,
@@ -247,7 +255,10 @@ impl Content {
         week_start: Weekday,
     ) -> Result<Stats> {
         let def = definition(habit).ok_or_else(|| {
-            ContentError::invalid("invalid_habit", "This habit's schedule can't be read: set `repeat` or `times`.")
+            ContentError::invalid(
+                "invalid_habit",
+                "This habit's schedule can't be read: set `recurrence_rule` or `times`.",
+            )
         })?;
         let checkins = self.store.checkins_of(habit.id, None, None).await?;
         let log = log_of(&checkins, habit.goal);

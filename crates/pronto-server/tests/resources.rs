@@ -50,7 +50,9 @@ async fn task_without_project_goes_to_inbox(pool: PgPool) {
     assert_eq!(task["priority"], "high");
     assert_eq!(task["tags"], json!(["errands"]));
     assert_eq!(task["body"], "Oat milk.\n");
-    assert!(task.get("kind").is_none() && task.get("start").is_none(), "typed: tasks have no event fields");
+    assert!(task.get("kind").is_none() && task.get("location").is_none(), "typed: tasks have no event fields");
+    assert_eq!(task["uid"], task["id"], "the iCalendar UID is the id");
+    assert!(task["created_at"].as_str().unwrap().ends_with('Z'), "instants are UTC");
     assert!(task.get("path").is_none(), "the server has no files");
     let me = s.get("/api/v1/me", &t).await.body;
     assert_eq!(task["space_id"], me["spaces"][0]["id"], "in the personal space");
@@ -76,10 +78,10 @@ async fn projects_hold_tasks_events_notes_and_projects(pool: PgPool) {
         &s,
         &t,
         "events",
-        json!({ "title": "Sprint review", "project_id": pid, "start": "2026-12-10T14:00", "end": "2026-12-10T15:00", "location": "Room 2" }),
+        json!({ "title": "Sprint review", "project_id": pid, "start": "2026-12-10T14:00:00", "duration": "PT1H", "location": "Room 2" }),
     )
     .await;
-    assert_eq!(event["start"], "2026-12-10T14:00");
+    assert_eq!(event["start"], "2026-12-10T14:00:00");
     create(&s, &t, "notes", json!({ "title": "Architecture", "project_id": pid, "body": "# Arch\n" })).await;
     let site = create(&s, &t, "projects", json!({ "title": "Website", "project_id": pid })).await;
     assert_eq!(site["project_id"], pid, "nested project's parent");
@@ -119,11 +121,11 @@ async fn completing_and_reopening_tasks(pool: PgPool) {
 
     let done = s.patch(&url("tasks", &task), &t, json!({ "status": "done" })).await.body;
     assert_eq!(done["status"], "done");
-    assert!(done["completed"].as_str().unwrap().ends_with('Z'));
+    assert!(done["completed_at"].as_str().unwrap().ends_with('Z'));
     assert!(titles(&s.get("/api/v1/tasks?status=todo", &t).await.body).is_empty());
 
     let reopened = s.patch(&url("tasks", &task), &t, json!({ "status": "todo" })).await.body;
-    assert_eq!(reopened["completed"], Value::Null);
+    assert_eq!(reopened["completed_at"], Value::Null);
 }
 
 #[sqlx::test]
@@ -133,18 +135,18 @@ async fn task_duration(pool: PgPool) {
         &s,
         &t,
         "tasks",
-        json!({ "title": "Write report", "scheduled": "2026-12-04T09:00", "duration_minutes": 90 }),
+        json!({ "title": "Write report", "start": "2026-12-04T09:00:00", "estimated_duration": "PT90M" }),
     )
     .await;
-    assert_eq!(task["duration_minutes"], 90);
+    assert_eq!(task["estimated_duration"], "PT1H30M", "ISO 8601, shortest form");
 
-    let res = s.patch(&url("tasks", &task), &t, json!({ "duration_minutes": 45 })).await;
-    assert_eq!(res.body["duration_minutes"], 45);
+    let res = s.patch(&url("tasks", &task), &t, json!({ "estimated_duration": "PT45M" })).await;
+    assert_eq!(res.body["estimated_duration"], "PT45M");
 
     // Not set is not a default.
-    let res = s.patch(&url("tasks", &task), &t, json!({ "duration_minutes": null })).await;
-    assert_eq!(res.body["duration_minutes"], Value::Null);
-    assert_eq!(s.get(&url("tasks", &task), &t).await.body["duration_minutes"], Value::Null);
+    let res = s.patch(&url("tasks", &task), &t, json!({ "estimated_duration": null })).await;
+    assert_eq!(res.body["estimated_duration"], Value::Null);
+    assert_eq!(s.get(&url("tasks", &task), &t).await.body["estimated_duration"], Value::Null);
 }
 
 #[sqlx::test]
@@ -312,12 +314,15 @@ async fn validation(pool: PgPool) {
         ("tasks", json!({ "title": "x", "due": "next friday" }), "invalid_body"),
         ("tasks", json!({ "title": "x", "duedate": "2026-12-05" }), "invalid_body"),
         ("tasks", json!({ "title": "x", "priority": "p1" }), "invalid_body"),
-        ("tasks", json!({ "title": "x", "repeat": "weekly" }), "invalid_repeat"),
-        ("tasks", json!({ "title": "x", "duration_minutes": 0 }), "invalid_duration"),
-        ("tasks", json!({ "title": "x", "duration_minutes": 10081 }), "invalid_duration"),
-        ("tasks", json!({ "title": "x", "duration_minutes": -5 }), "invalid_body"),
-        ("tasks", json!({ "title": "x", "duration_minutes": "45m" }), "invalid_body"),
-        ("events", json!({ "title": "x", "start": "2026-12-05", "duration_minutes": 30 }), "invalid_body"),
+        ("tasks", json!({ "title": "x", "recurrence_rule": "weekly" }), "invalid_recurrence_rule"),
+        ("tasks", json!({ "title": "x", "estimated_duration": "PT0S" }), "invalid_duration"),
+        ("tasks", json!({ "title": "x", "estimated_duration": "P7DT1M" }), "invalid_duration"),
+        ("tasks", json!({ "title": "x", "estimated_duration": 45 }), "invalid_body"),
+        ("tasks", json!({ "title": "x", "estimated_duration": "45m" }), "invalid_body"),
+        ("tasks", json!({ "title": "x", "start": "2026-12-05", "time_zone": "Mars/Olympus" }), "invalid_time_zone"),
+        ("events", json!({ "title": "x", "start": "2026-12-05", "estimated_duration": "PT30M" }), "invalid_body"),
+        ("events", json!({ "title": "x", "start": "2026-12-05", "duration": "P1M" }), "invalid_body"),
+        ("events", json!({ "title": "x", "start": "2026-12-05", "end": "2026-12-06" }), "invalid_body"),
         ("tasks", json!({ "title": "x", "extra": { "due": "x" } }), "reserved_property"),
         ("events", json!({ "title": "Party" }), "start_required"),
         ("notes", json!({ "title": "x", "due": "2026-12-05" }), "invalid_body"),

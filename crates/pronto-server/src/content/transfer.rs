@@ -16,7 +16,9 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::model::recurrence::Rule;
-use crate::model::{Kind, Period};
+use jiff::tz::TimeZone;
+
+use crate::model::{Duration, Kind, Period, TimeInput, When};
 use crate::vault::fs::{free_dir, free_path, write_atomic};
 use crate::vault::title::{file_stem, slug};
 use crate::vault::{Document, PROJECT_FILE, ScanReport, ScannedFile, log, scan};
@@ -173,69 +175,109 @@ fn to_item(
     item.project_id = project_id;
     item.status = if task { Some(doc.status()) } else { keep(false, "status", doc.status, m) };
     item.priority = keep(task, "priority", doc.priority, m);
-    item.due = keep(task, "due", doc.due, m);
-    item.scheduled = keep(task, "scheduled", doc.scheduled, m);
-    item.duration = if task {
-        doc.duration
-    } else {
-        keep(false, "duration", doc.duration.map(crate::model::duration::format), m);
-        None
+    // Dates: in the file's `time_zone`; instants written by hand (`…Z`)
+    // without one become UTC times, with `time_zone: UTC`, so nothing moves.
+    let dated = task || event;
+    item.time_zone = match keep(dated, "time_zone", doc.time_zone.clone(), m) {
+        Some(name) => match super::patch::zone(&name) {
+            Ok((_, canonical)) => Some(canonical),
+            Err(_) => {
+                notes.push(format!("`time_zone` {name:?} isn't a known zone; kept in `extra`"));
+                m.push(("time_zone", name));
+                None
+            }
+        },
+        None => None,
     };
-    item.completed = keep(task, "completed", doc.completed, m);
+    let instants = [doc.start, doc.due, doc.end].iter().any(|v| matches!(v, Some(TimeInput::Instant(_))));
+    if dated && instants && item.time_zone.is_none() {
+        item.time_zone = Some("UTC".into());
+    }
+    let zone = item.time_zone.as_deref().and_then(|z| TimeZone::get(z).ok()).unwrap_or(TimeZone::UTC);
+    let local = |v: Option<TimeInput>| v.map(|t| t.resolve(&zone));
+    item.start = keep(dated, "start", doc.start, m).and(local(doc.start));
+    item.due = keep(task, "due", doc.due, m).and(local(doc.due));
+    item.estimated_duration = keep(task, "estimated_duration", doc.estimated_duration, m);
+    item.duration = keep(event, "duration", doc.duration, m);
+    // Before M14 events had an (inclusive) `end`: it becomes a duration.
+    if let (Some(end), Some(start), true, None) = (local(doc.end), item.start, event, item.duration) {
+        item.duration = match (start, end) {
+            (When::Date(s), end) => s
+                .until(end.date())
+                .ok()
+                .and_then(|span| u32::try_from(span.get_days()).ok().map(|d| Duration::days(d + 1))),
+            (When::Local(s), When::Date(e)) => e
+                .tomorrow()
+                .ok()
+                .and_then(|next| exact(s.duration_until(next.to_datetime(jiff::civil::Time::midnight())))),
+            (When::Local(s), When::Local(e)) => exact(s.duration_until(e)),
+        };
+    } else if doc.end.is_some() && !event {
+        keep(false, "end", doc.end, m);
+    }
+    item.completed_at = keep(task, "completed_at", doc.completed_at, m).and_then(TimeInput::to_instant);
     item.parent_id = keep(task, "parent", doc.parent, m);
-    item.start = keep(event, "start", doc.start, m);
-    item.end = keep(event, "end", doc.end, m);
-    item.timezone = keep(event, "timezone", doc.timezone.clone(), m);
     item.location = keep(event, "location", doc.location.clone(), m);
-    item.repeat = keep(task || event, "repeat", doc.repeat.clone(), m);
-    item.repeat_from = keep(task, "repeat_from", doc.repeat_from, m);
+    item.recurrence_rule = keep(dated, "recurrence_rule", doc.recurrence_rule.clone(), m);
+    item.recurrence_from = keep(task, "recurrence_from", doc.recurrence_from, m);
     item.series_id = keep(event, "series", doc.series, m);
+    item.uid = keep(dated, "uid", doc.uid.clone(), m);
     // A task's current occurrence, or the one an override replaces.
-    item.occurrence = keep(task || item.series_id.is_some(), "occurrence", doc.occurrence, m);
+    item.recurrence_id =
+        keep(task || item.series_id.is_some(), "recurrence_id", doc.recurrence_id, m).and(local(doc.recurrence_id));
     if event && item.series_id.is_none() {
-        item.skip = doc.skip.clone();
-    } else if !doc.skip.is_empty() {
-        m.push(("skip", doc.skip.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")));
+        item.excluded_recurrence_ids = doc.excluded_recurrence_ids.iter().map(|t| t.resolve(&zone)).collect();
+    } else if !doc.excluded_recurrence_ids.is_empty() {
+        let list = doc.excluded_recurrence_ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+        m.push(("excluded_recurrence_ids", list));
+    }
+    if event && item.series_id.is_none() {
+        item.recurrence_dates = doc.recurrence_dates.clone();
+    } else if !doc.recurrence_dates.is_empty() {
+        m.push((
+            "recurrence_dates",
+            doc.recurrence_dates.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+        ));
     }
     for (name, days) in [("done", &doc.done), ("skipped", &doc.skipped)] {
         if !task && !days.is_empty() {
             m.push((name, days.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")));
         }
     }
-    if let Some(rule) = &item.repeat {
+    if let Some(rule) = &item.recurrence_rule {
         match rule.parse::<Rule>() {
-            Ok(rule) => item.repeat = Some(rule.to_string()),
+            Ok(rule) => item.recurrence_rule = Some(rule.to_string()),
             Err(e) => {
-                notes.push(format!("`repeat` isn't a rule Pronto can follow ({e}); kept in `extra`"));
-                m.push(("repeat", rule.clone()));
-                item.repeat = None;
+                notes.push(format!("`recurrence_rule` isn't a rule Pronto can follow ({e}); kept in `extra`"));
+                m.push(("recurrence_rule", rule.clone()));
+                item.recurrence_rule = None;
             }
         }
     }
-    if item.repeat.is_none() {
-        item.repeat_from = None;
+    if item.recurrence_rule.is_none() {
+        item.recurrence_from = None;
         if task {
-            item.occurrence = None;
+            item.recurrence_id = None;
         }
     } else if task {
-        match item.scheduled.or(item.due) {
+        match item.start.or(item.due) {
             None => {
-                notes.push("a repeating task needs `scheduled` or `due`; `repeat` kept in `extra`".into());
-                m.push(("repeat", item.repeat.take().unwrap_or_default()));
-                item.repeat_from = None;
-                item.occurrence = None;
+                notes.push("a repeating task needs `start` or `due`; `recurrence_rule` kept in `extra`".into());
+                m.push(("recurrence_rule", item.recurrence_rule.take().unwrap_or_default()));
+                item.recurrence_from = None;
+                item.recurrence_id = None;
             }
             Some(date) => {
-                item.occurrence.get_or_insert(date);
+                item.recurrence_id.get_or_insert(date);
             }
         }
     }
-    if item.series_id.is_some() && item.repeat.is_some() {
+    if item.series_id.is_some() && item.recurrence_rule.is_some() {
         notes.push("an override (`series`) doesn't repeat; `series` dropped".into());
         item.series_id = None;
-        item.occurrence = None;
-    } else if item.series_id.is_some() && item.occurrence.is_none() {
-        notes.push("an override (`series`) needs `occurrence`; `series` dropped".into());
+        item.recurrence_id = None;
+    } else if item.series_id.is_some() && item.recurrence_id.is_none() {
+        notes.push("an override (`series`) needs `recurrence_id`; `series` dropped".into());
         item.series_id = None;
     }
     item.section = keep(!project, "section", doc.section.clone(), m);
@@ -252,7 +294,7 @@ fn to_item(
         }
     }
     item.tags = tags;
-    item.created = doc.created;
+    item.created_at = doc.created_at.and_then(TimeInput::to_instant).unwrap_or(updated_at);
     item.updated_at = updated_at;
     item.body = Some(doc.body.clone());
 
@@ -300,6 +342,12 @@ fn to_item(
     Ok((item, history))
 }
 
+/// An exact length as a duration (`None` if negative).
+fn exact(d: jiff::SignedDuration) -> Option<Duration> {
+    let seconds = u64::try_from(d.as_secs()).ok()?;
+    Some(Duration { days: u32::try_from(seconds / 86_400).ok()?, seconds: u32::try_from(seconds % 86_400).ok()? })
+}
+
 /// A habit's definition from its properties. Like the API, a habit always
 /// has one schedule (daily when missing) and a first day.
 fn habit_properties(
@@ -323,19 +371,19 @@ fn habit_properties(
             item.period = Some(period);
         }
         (Some(text), None) => match text.parse::<Rule>() {
-            Ok(rule) => item.repeat = Some(rule.to_string()),
+            Ok(rule) => item.recurrence_rule = Some(rule.to_string()),
             Err(e) => {
                 notes.push(format!("`habit` isn't a schedule Pronto can follow ({e}); daily, and kept in `extra`"));
                 misplaced.push(("habit", text.to_owned()));
-                item.repeat = Some("FREQ=DAILY".into());
+                item.recurrence_rule = Some("FREQ=DAILY".into());
             }
         },
-        (None, None) => item.repeat = Some("FREQ=DAILY".into()),
+        (None, None) => item.recurrence_rule = Some("FREQ=DAILY".into()),
     }
     item.goal = doc.goal.filter(|g| (1..=1_000_000).contains(g));
     item.unit = doc.unit.clone().filter(|_| item.goal.is_some());
     item.archived = doc.archived;
-    let created = doc.created.map(|c| super::repeat::to_civil(c, None).date());
+    let created = doc.created_at.and_then(TimeInput::to_instant).map(|at| TimeZone::UTC.to_datetime(at).date());
     item.starts_on = doc.starts.or(created).or(first_check_in).or_else(|| Some(super::today_utc()));
 }
 
@@ -364,7 +412,7 @@ pub async fn export(content: &Content, dir: &Path, spaces: Vec<(String, Uuid)>) 
     for (folder, space_id) in spaces {
         let items = content.all_in(space_id).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let mut checkins = HashMap::new();
-        let has_history = |i: &&Item| i.kind == Kind::Habit || (i.kind == Kind::Task && i.repeat.is_some());
+        let has_history = |i: &&Item| i.kind == Kind::Habit || (i.kind == Kind::Task && i.recurrence_rule.is_some());
         for task in items.iter().filter(has_history) {
             let history = content.checkins(task.id, None, None).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
             if !history.is_empty() {
@@ -472,21 +520,25 @@ fn write_item(path: &Path, item: &Item, checkins: &[Checkin]) -> io::Result<()> 
     } else {
         body
     };
-    let schedule = match (&item.repeat, item.times, item.period) {
+    let schedule = match (&item.recurrence_rule, item.times, item.period) {
         (Some(rule), ..) => Some(rule.clone()),
         (None, Some(times), Some(period)) => Some(format!("{times}/{period}")),
         _ => None,
     };
+    let civil = |w: Option<When>| w.map(TimeInput::Civil);
     let doc = Document {
         habit: if habit { schedule } else { None },
         goal: item.goal,
         unit: item.unit.clone(),
         starts: item.starts_on,
         archived: item.archived,
-        repeat_from: item.repeat_from,
-        occurrence: item.occurrence,
-        skip: item.skip.clone(),
+        recurrence_rule: if habit { None } else { item.recurrence_rule.clone() },
+        recurrence_from: item.recurrence_from,
+        recurrence_id: civil(item.recurrence_id),
+        excluded_recurrence_ids: item.excluded_recurrence_ids.iter().copied().map(TimeInput::Civil).collect(),
+        recurrence_dates: item.recurrence_dates.clone(),
         series: item.series_id,
+        uid: item.uid.clone(),
         done: days(CheckinState::Done),
         skipped: days(CheckinState::Skipped),
         id: Some(item.id),
@@ -494,21 +546,20 @@ fn write_item(path: &Path, item: &Item, checkins: &[Checkin]) -> io::Result<()> 
         title: needs_title.then(|| item.title.clone()),
         status: item.status,
         priority: item.priority,
-        due: item.due,
-        scheduled: item.scheduled,
+        start: civil(item.start),
+        due: civil(item.due),
+        end: None,
+        time_zone: item.time_zone.clone(),
         duration: item.duration,
-        start: item.start,
-        end: item.end,
-        timezone: item.timezone.clone(),
-        repeat: if habit { None } else { item.repeat.clone() },
+        estimated_duration: item.estimated_duration,
         location: item.location.clone(),
         section: item.section.clone(),
         parent: item.parent_id,
-        completed: item.completed,
+        completed_at: item.completed_at.map(TimeInput::Instant),
         color: item.color.clone(),
         tags: item.tags.clone(),
         sections: item.sections.clone(),
-        created: item.created,
+        created_at: Some(TimeInput::Instant(item.created_at)),
         extra: json_to_yaml(&item.extra),
         body,
     };

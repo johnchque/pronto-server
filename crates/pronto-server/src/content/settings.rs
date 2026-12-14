@@ -52,7 +52,7 @@ pub struct Settings {
     pub theme: Theme,
     pub week_start: WeekStart,
     /// IANA name, e.g. `Europe/Berlin`. `None`: not set.
-    pub timezone: Option<String>,
+    pub time_zone: Option<String>,
     /// Changes on every write; for `If-Match`.
     pub etag: String,
     /// When they last changed; `None` if never.
@@ -68,7 +68,7 @@ impl Settings {
             None => Settings {
                 theme: Theme::System,
                 week_start: WeekStart::Monday,
-                timezone: None,
+                time_zone: None,
                 etag: "0".into(),
                 updated_at: None,
                 seq: 0,
@@ -76,7 +76,7 @@ impl Settings {
             Some(r) => Settings {
                 theme: r.theme.parse().unwrap_or_default(),
                 week_start: r.week_start.parse().unwrap_or_default(),
-                timezone: r.timezone.clone(),
+                time_zone: r.time_zone.clone(),
                 etag: r.version.to_string(),
                 updated_at: Some(r.updated_at),
                 seq: r.seq,
@@ -92,7 +92,7 @@ pub struct SettingsPatch {
     #[serde(default, deserialize_with = "nullable")]
     pub theme: Nullable<Theme>,
     #[serde(default, deserialize_with = "nullable")]
-    pub timezone: Nullable<String>,
+    pub time_zone: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
     pub week_start: Nullable<WeekStart>,
 }
@@ -121,11 +121,11 @@ impl Content {
         if_match: Option<&str>,
         at: Option<&Hlc>,
     ) -> Result<SettingsOutcome> {
-        if let Some(Some(tz)) = &patch.timezone
+        if let Some(Some(tz)) = &patch.time_zone
             && jiff::tz::TimeZone::get(tz).is_err()
         {
             return Err(ContentError::invalid(
-                "invalid_timezone",
+                "invalid_time_zone",
                 format!("Unknown time zone {tz:?}; use a name like Europe/Berlin."),
             ));
         }
@@ -139,53 +139,42 @@ impl Content {
             Some(at) => self.clock.receive(at),
             None => self.clock.now(),
         };
+        let clocks = self.store.setting_clocks(user).await?;
         let mut row = stored.unwrap_or(SettingsRow {
             theme: Theme::System.as_str().into(),
-            timezone: None,
-            theme_clock: None,
-            timezone_clock: None,
+            time_zone: None,
             week_start: WeekStart::Monday.as_str().into(),
-            week_start_clock: None,
             seq: 0,
             version: 0,
             updated_at: jiff::Timestamp::now(),
         });
-        // Latest edit wins; an equal clock is the same edit arriving again.
-        let newer =
-            |clock: &Option<String>| clock.as_deref().and_then(|c| c.parse::<Hlc>().ok()).is_none_or(|c| c < at);
-        let (mut ignored, mut written) = (Vec::new(), false);
+        // Latest edit wins, per setting; an equal clock is the same edit
+        // arriving again.
+        let (mut ignored, mut written) = (Vec::new(), Vec::new());
+        let mut set = |field: &'static str, apply: &mut dyn FnMut(&mut SettingsRow)| {
+            if clocks.get(field).is_none_or(|c| *c < at) {
+                apply(&mut row);
+                written.push(field);
+            } else {
+                ignored.push(field);
+            }
+        };
         if let Some(theme) = patch.theme {
-            if newer(&row.theme_clock) {
-                row.theme = theme.unwrap_or_default().as_str().into();
-                row.theme_clock = Some(at.to_string());
-                written = true;
-            } else {
-                ignored.push("theme");
-            }
+            set("theme", &mut |r| r.theme = theme.unwrap_or_default().as_str().into());
         }
-        if let Some(timezone) = patch.timezone {
-            if newer(&row.timezone_clock) {
-                row.timezone = timezone.map(|tz| tz.trim().to_owned()).filter(|tz| !tz.is_empty());
-                row.timezone_clock = Some(at.to_string());
-                written = true;
-            } else {
-                ignored.push("timezone");
-            }
+        if let Some(time_zone) = &patch.time_zone {
+            set("time_zone", &mut |r| {
+                r.time_zone = time_zone.as_ref().map(|tz| tz.trim().to_owned()).filter(|tz| !tz.is_empty());
+            });
         }
         if let Some(week_start) = patch.week_start {
-            if newer(&row.week_start_clock) {
-                row.week_start = week_start.unwrap_or_default().as_str().into();
-                row.week_start_clock = Some(at.to_string());
-                written = true;
-            } else {
-                ignored.push("week_start");
-            }
+            set("week_start", &mut |r| r.week_start = week_start.unwrap_or_default().as_str().into());
         }
-        if !written {
-            return Ok(SettingsOutcome { settings: current, ignored, written });
+        if written.is_empty() {
+            return Ok(SettingsOutcome { settings: current, ignored, written: false });
         }
-        let saved = self.store.save_settings(user, &row).await?;
+        let saved = self.store.save_settings(user, &row, &written, &at).await?;
         self.notify(super::Changed::Settings(user));
-        Ok(SettingsOutcome { settings: Settings::from_row(Some(&saved)), ignored, written })
+        Ok(SettingsOutcome { settings: Settings::from_row(Some(&saved)), ignored, written: true })
     }
 }

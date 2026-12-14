@@ -61,7 +61,7 @@ async fn create_one<R: Resource>(
 ) -> ApiResult<Response> {
     let spaces = accounts::list_spaces(&state.db, auth.user.id).await?;
     let space = target_space(state, &spaces, space_id, &patch).await?;
-    let item = state.content.create(space, R::KIND, patch).await?;
+    let item = state.content.create(space, R::KIND, patch, Some(auth.user.id)).await?;
     Ok(respond::<R>(StatusCode::CREATED, item))
 }
 

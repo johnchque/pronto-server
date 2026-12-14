@@ -86,38 +86,45 @@ Bring the insurance card.
 
 ### Properties
 
+Names follow the API (iCalendar / JSCalendar, see CLIENT_GUIDE "Dates and
+times"). Files written before M14 used older names (`scheduled`,
+`timezone`, `repeat`, `repeat_from`, `occurrence`, `skip`, `completed`,
+`created`; a task's `duration`; an event's inclusive `end`): they are still
+read, and Pronto writes the new names.
+
 | Property    | Applies to      | Value                                                     |
 |-------------|-----------------|-----------------------------------------------------------|
 | `id`        | all             | UUID (v7 when created by Pronto). Missing → an app assigns one and writes it back; `pronto import` (which never writes) derives one from the file's path instead. |
-| `type`      | all             | `project` · `task` · `event` · `note`. Missing → `note`.  |
+| `type`      | all             | `project` · `task` · `event` · `note` · `habit`. Missing → `note`. |
 | `title`     | all             | Always for projects; otherwise only when the file name can't hold the title. |
 | `status`    | task            | `todo` (default) · `done` · `cancelled`                   |
 | `priority`  | task            | `urgent` · `high` · `medium` · `low`. Missing → none.     |
-| `due`       | task            | deadline (date or datetime)                               |
-| `scheduled` | task            | when you plan to work on it (date or datetime)            |
-| `duration`  | task            | how long it takes: `45m`, `2h`, `1h30m` (a plain number means minutes; at most one week). With a `scheduled` time it's a block in the calendar; without one, an estimate. Missing → not set; nothing is written by default. |
-| `completed` | task            | when it was done or cancelled                             |
-| `repeat`    | task, event     | iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`. A repeating task needs `scheduled` or `due`. |
-| `repeat_from` | task          | `schedule` (default) · `completion`: the next date counts from the day it was done |
-| `occurrence` | task, event    | Repeating task: the rule date the open task stands for (missing → its date). Override event: the original start it replaces. |
+| `start`     | task, event     | date (all day) or local date-time. Tasks: when you plan to work on it. |
+| `due`       | task            | deadline (date or local date-time)                        |
+| `time_zone` | task, event     | IANA zone, e.g. `Europe/Berlin`. Missing → floating local time. |
+| `duration`  | event           | how long: `1h`, `90m`, `3d`, or ISO 8601 (`PT1H30M`, `P3D`). The end is `start + duration` (exclusive). Missing → a day for all-day events, else zero. |
+| `estimated_duration` | task   | how long it takes: `45m`, `2h`, `1h30m` (a plain number means minutes; at most one week). With a `start` time it's a block in the calendar; without one, an estimate. Missing → not set. |
+| `completed_at` | task         | when it was done or cancelled (`…Z`)                      |
+| `recurrence_rule` | task, event | iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`. A repeating task needs `start` or `due`. |
+| `recurrence_from` | task      | `schedule` (default) · `completion`: the next date counts from the day it was done |
+| `recurrence_id` | task, event | Repeating task: the rule date the open task stands for (missing → its date). Override event: the original start it replaces. |
+| `excluded_recurrence_ids` | event | repeating event: list of original starts that don't happen (iCal EXDATE) |
+| `recurrence_dates` | event    | repeating event: list of extra one-off occurrences (iCal RDATE) |
+| `series`    | event           | `id` of the repeating event this one replaces one occurrence of (with `recurrence_id`) |
+| `uid`       | task, event     | the iCalendar UID, when it isn't the `id` (items from other calendars) |
 | `done`      | task            | repeating task: list of days it was done, e.g. `[2027-01-04, 2027-01-11]` |
 | `skipped`   | task            | repeating task: list of days it was skipped               |
-| `skip`      | event           | repeating event: list of original starts that don't happen (iCal EXDATE) |
-| `series`    | event           | `id` of the repeating event this one replaces one occurrence of (with `occurrence`) |
 | `parent`    | task            | `id` of the parent task (subtasks)                        |
-| `section`   | task, event, note | section name inside the project                         |
-| `start`     | event           | date (all-day) or datetime                                |
-| `end`       | event           | date or datetime; missing → same as start                 |
-| `timezone`  | event           | IANA zone, e.g. `Europe/Berlin`. Missing → floating local time. |
+| `section`   | task, event, note, habit | section name inside the project                  |
 | `location`  | event           | free text                                                 |
 | `color`     | project         | `#RRGGBB`                                                 |
 | `sections`  | project         | list of section names, in display order                   |
 | `tags`      | all             | list of strings (Obsidian `tags`)                         |
-| `created`   | all             | datetime                                                  |
+| `created_at` | all            | when it was created (`…Z`)                                |
 | `habit`     | habit           | the schedule: an RRULE (`FREQ=WEEKLY;BYDAY=MO,WE,FR`) or times per period (`3/week`, `10/month`). Missing → daily. |
 | `goal`      | habit           | an amount per day, e.g. `8`                               |
 | `unit`      | habit           | the goal's unit, e.g. `glasses`                           |
-| `starts`    | habit           | the first day it counts (date). Missing → `created`, else the first logged day. |
+| `starts`    | habit           | the first day it counts (date). Missing → `created_at`, else the first logged day. |
 | `archived`  | habit           | `true`: paused or finished; kept, never due               |
 
 **Unknown properties are preserved** when Pronto rewrites a file, so you can
@@ -125,11 +132,14 @@ add your own.
 
 ### Dates and times
 
-- Date: `2026-12-05`
-- Local ("floating") datetime: `2026-12-05T09:00` or `2026-12-05T09:00:00`.
-  Means 09:00 wherever you are, which is what you usually want for tasks.
-- Absolute datetime: `2026-12-02T22:40:00Z` or `…+01:00`. Used for `created`
-  and `completed`, and for events shared across time zones.
+- Date: `2026-12-05` (all day).
+- Local date-time: `2026-12-05T09:00:00` (`2026-12-05T09:00` is read too).
+  In the file's `time_zone`; without one it's *floating*: 09:00 wherever you
+  are, which is what you usually want for tasks.
+- Instants (`created_at`, `completed_at`): `2026-12-02T22:40:00Z`. An instant
+  written by hand in `start` or `due` (`…Z`, `…+01:00`) is read as local
+  time in `time_zone` (UTC if the file has none, and the item gets
+  `time_zone: UTC`).
 
 ### Body
 

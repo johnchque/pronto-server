@@ -50,7 +50,13 @@ Dependencies point down only: `api` → `content` → `vault` → `model`
 
 **Shape**
 - Resource-oriented REST under `/api/v1`, with one collection per kind:
-  `/projects`, `/tasks`, `/events`, `/notes`.
+  `/projects`, `/tasks`, `/events`, `/notes`, `/habits`.
+- **Dates and names follow iCalendar (RFC 5545), spelled as JSCalendar
+  (RFC 8984) in snake_case** (`recurrence_rule`, `recurrence_id`, `uid`).
+  Naming rule: `_at` is an instant in UTC (`created_at`), `_on` is a date
+  (`starts_on`), no suffix is local (`start`, `due`): an ISO 8601 date or
+  local date-time in the item's `time_zone` (IANA; `null` = floating).
+  Lengths are ISO 8601 durations (`PT45M`). Never store offsets.
 - Each kind has its own response type, create body and update body
   (`Task`, `CreateTask`, `TaskPatch`).
 - Don't add a generic "item" type to the API. Only search mixes kinds, and its

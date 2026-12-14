@@ -1,8 +1,10 @@
 # M14: Consistency and standards alignment
 
-**Status:** in progress (Dec 2026). To do **before M15** (calendars), which
-builds on it. Breaking changes for apps are accepted: they are made once,
-together, and listed in CLIENT_GUIDE's *Changes*.
+**Status:** done on the server (14 Dec 2026); the Android app still has to
+follow (phase 6). Done **before M15** (calendars), which builds on it.
+Breaking changes for apps were made once, together, and are listed in
+CLIENT_GUIDE's *Changes* (M14 entry). Where the result differs from the
+plan below, see "As built".
 
 ## Why
 
@@ -38,9 +40,9 @@ per-field sync, and keeps `RRULE` as a string, which every calendar reads.
    (`Entity` is gone).
 5. ✓ **One answer for a stored rule that can't be read:** `Item::rule()`
    logs a warning and treats the item as not repeating, everywhere.
-6. **Settings clocks like item clocks** (in phase 3's migration, so the
-   schema changes once): a `setting_clocks (user_id, field,
-   clock)` table instead of a `*_clock` column per setting.
+6. ✓ **Settings clocks like item clocks** (in phase 3's migration, so the
+   schema changes once): a `setting_clocks (user_id, field, clock)` table
+   instead of a `*_clock` column per setting.
 
 ## Part B: the time model (breaking)
 
@@ -73,11 +75,12 @@ all-day `end` is inclusive while iCal's is exclusive.
   instant (`…Z`, `…+01:00`); the server turns it into local time in
   `time_zone` (or the user's zone setting, else UTC). Responses always use
   the canonical form.
-- **Typed columns, not text:** `start_local timestamp`, `start_is_date
-  boolean` (or a `date` column for all-day), `time_zone text`, `duration
-  interval`, `due_local`, and so on, plus `start_utc timestamptz` computed on
-  write for range queries and indexes. This replaces the string-prefix date
-  filters. `habit_start` becomes a `date`.
+- **Typed columns, not text:** `start_date date` + `start_time time` (no
+  time: all day), the same for `due`, `time_zone text`, `duration` and
+  `estimated_duration` as `interval`, `completed_at`/`created_at` as
+  `timestamptz`. Date filters and indexes use `start_date`/`due_date`
+  directly (no computed UTC column: a day of slack each side, then the
+  exact zone rules in Rust). `habit_start` becomes `starts_on date`.
 - **`UNTIL` is normalised as RFC 5545 requires:** a date for all-day
   series, UTC (`…Z`) for series with a `time_zone`, local for floating
   ones.
@@ -94,7 +97,7 @@ all-day `end` is inclusive while iCal's is exclusive.
 | `repeat_from` | `recurrence_from` (`schedule`/`completion`) | Pronto only |
 | `occurrence` | `recurrence_id` (tasks: the current one; overrides and expanded entries: the original start) | `RECURRENCE-ID` / `recurrenceId` |
 | `skip` | `excluded_recurrence_ids` | `EXDATE` |
-| — | `recurrence_dates`: extra one-off dates | `RDATE` |
+| — | `recurrence_dates`: extra one-off dates (events only; see "As built") | `RDATE` |
 | `series_id` | `series_id` (kept; like Google's `recurringEventId`) | same `UID` + `RECURRENCE-ID` |
 
 - **Rule engine:** add `BYSETPOS` ("last weekday of the month", common in
@@ -134,8 +137,10 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
 - Tasks' `scheduled` becomes `start`, `duration_minutes` becomes
   `estimated_duration`.
 - Column renames (`repeat` → `recurrence_rule`, `skip` → …).
-- Tried on a copy of the production database first (CONVENTIONS.md, "Changing
-  the schema").
+- Field clocks are renamed with the fields, so sync's per-field history
+  carries over.
+- To try on a copy of the production database before deploying
+  (CONVENTIONS.md, "Changing the schema").
 
 ## Phases
 
@@ -144,14 +149,39 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
 2. ✓ **Rule engine:** `BYSETPOS` (tested against RFC 5545's examples) and
    `UNTIL` normalisation on every write. `RDATE` comes with its field
    (`recurrence_dates`) in phase 3.
-3. **Parts B and C** with the migration, API, sync, lists, habits rules and
-   tests in one change; spec refreshed.
-4. **Vault format** and import/export (old property names still read).
-5. **Docs:** CLIENT_GUIDE (a "Dates and times" section rewritten around the
+3. ✓ **Parts B and C** with the migration (`0005_standards.sql`), API,
+   sync, lists, habit rules and tests (`tests/standards.rs`) in one change;
+   spec refreshed (57 operations).
+4. ✓ **Vault format** and import/export (old property names still read).
+5. ✓ **Docs:** CLIENT_GUIDE (a "Dates and times" section rewritten around the
    naming rule, and one *Changes* entry listing every rename), VAULT_FORMAT,
    ARCHITECTURE, the M15 plan's mapping table (simpler afterwards: no
    end-date conversion, `uid`, `RDATE`).
 6. **Android app** updated from the *Changes* entry.
+
+## As built
+
+- **`recurrence_dates` (RDATE) is on events only.** A repeating task moves
+  on to its next date, and the rule is computed from where the task stands;
+  moving it to an extra date off the rule would re-anchor the rule there
+  (a monthly rule from the 4th would continue on the 20th). Supporting it
+  would mean storing the series' original start and counting `COUNT`
+  differently, for something task apps don't offer. Imported calendars use
+  RDATE on events, which is supported.
+- **Local times always carry seconds** (`2026-12-05T09:00:00`), as
+  JSCalendar's `LocalDateTime`; `2026-12-05T09:00` is still accepted.
+- **Responses always include an event's `duration`**: `P1D` for all-day
+  events without one, `PT0S` for timed ones.
+- **`uid`** is set on create only; an update with it is rejected.
+- **New error codes:** `invalid_time_zone` (was `invalid_timezone`),
+  `invalid_recurrence_rule`, `recurrence_needs_date`,
+  `recurrence_id_needs_status`, `invalid_uid`.
+- **Check-in API:** `CheckinView.at` is `recorded_at`; sync check-in fields
+  take `item_id` (was `habit_id`), for habits and repeating tasks.
+- **Migration** tried on a scratch database with sample data of every kind
+  (offset times, inclusive ends, skips, settings clocks): all converted as
+  intended. Still to do before deploying: run it on a copy of the
+  production database.
 
 ## Decisions (confirmed 14 Dec 2026)
 

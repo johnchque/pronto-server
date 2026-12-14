@@ -5,7 +5,8 @@ pub mod duration;
 pub mod recurrence;
 pub mod when;
 
-pub use when::When;
+pub use duration::Duration;
+pub use when::{TimeInput, When};
 
 /// The five kinds of item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -109,7 +110,7 @@ keyword_enum!(Priority { Low => "low", Medium => "medium", High => "high", Urgen
 /// What a repeating task's next date counts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RepeatFrom {
-    /// The fixed schedule (`repeat`, an RRULE).
+    /// The fixed schedule (`recurrence_rule`, an RRULE).
     #[default]
     Schedule,
     /// The day it was last completed (`FREQ` and `INTERVAL` only).

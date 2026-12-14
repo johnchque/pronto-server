@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
-use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
+use crate::model::{Duration, Kind, Period, Priority, RepeatFrom, Status, When};
 
 use crate::model::recurrence::Rule;
 use hlc::{Clock, Hlc};
@@ -38,9 +38,13 @@ use patch::{FIELDS, ItemPatch, clean_title};
 use store::Checkin;
 use store::{Filter, Hit, Link, Store};
 
-/// One project, task, event or note. Fields that don't apply to the item's
-/// kind are always empty (the database enforces this); the API turns an
-/// `Item` into a typed `Project`, `Task`, `Event` or `Note`.
+/// One project, task, event, note or habit. Fields that don't apply to the
+/// item's kind are always empty (the database enforces this); the API turns
+/// an `Item` into its typed resource (`Task`, `Event`, …).
+///
+/// Dates follow iCalendar and JSCalendar: `start`/`due` are a date or a
+/// local time, read in `time_zone` (floating without one); instants
+/// (`created_at`, `completed_at`) are UTC.
 #[derive(Debug, Clone)]
 pub struct Item {
     pub id: Uuid,
@@ -52,27 +56,36 @@ pub struct Item {
     /// Tasks only.
     pub status: Option<Status>,
     pub priority: Option<Priority>,
-    pub due: Option<When>,
-    pub scheduled: Option<When>,
-    /// Tasks: minutes.
-    pub duration: Option<u32>,
-    pub completed: Option<When>,
+    /// Tasks and events: when it starts (tasks: when you plan to do it).
     pub start: Option<When>,
-    pub end: Option<When>,
-    pub timezone: Option<String>,
+    /// Tasks: the deadline.
+    pub due: Option<When>,
+    /// Tasks and events: the IANA zone `start`/`due` are in; `None`: floating.
+    pub time_zone: Option<String>,
+    /// Events: how long; `None`: a day for all-day events, else zero.
+    pub duration: Option<Duration>,
+    /// Tasks: how long the work takes.
+    pub estimated_duration: Option<Duration>,
+    pub completed_at: Option<Timestamp>,
     pub location: Option<String>,
-    pub repeat: Option<String>,
+    /// Tasks, events and habits: an RRULE.
+    pub recurrence_rule: Option<String>,
     /// Tasks: what the next date counts from (`None`: the schedule).
-    pub repeat_from: Option<RepeatFrom>,
+    pub recurrence_from: Option<RepeatFrom>,
     /// Tasks: the rule date the open task stands for. Events: the original
     /// start of the occurrence this override (or expanded entry) is.
-    pub occurrence: Option<When>,
-    /// Events: occurrences of the series that don't happen.
-    pub skip: Vec<When>,
+    pub recurrence_id: Option<When>,
+    /// Events: occurrences of the series that don't happen (iCal `EXDATE`).
+    pub excluded_recurrence_ids: Vec<When>,
+    /// Events: extra one-off occurrences (iCal `RDATE`). (A task always
+    /// moves on to the rule's next date.)
+    pub recurrence_dates: Vec<When>,
     /// Events: the series this event overrides one occurrence of.
     pub series_id: Option<Uuid>,
+    /// Tasks and events: the iCalendar `UID`; `None`: the `id`.
+    pub uid: Option<String>,
     /// Habits ("3 times a week"): how many times per `period`. Otherwise a
-    /// habit's schedule is `repeat`.
+    /// habit's schedule is `recurrence_rule`.
     pub times: Option<u32>,
     pub period: Option<Period>,
     /// Habits: an amount per day ("8 glasses"), and its unit.
@@ -89,7 +102,7 @@ pub struct Item {
     pub tags: Vec<String>,
     /// Properties Pronto doesn't interpret (e.g. from a device's files).
     pub extra: Map<String, Value>,
-    pub created: Option<When>,
+    pub created_at: Timestamp,
     pub updated_at: Timestamp,
     /// Changes on every write. Send it back as `If-Match` to make sure you
     /// don't overwrite someone else's edit.
@@ -103,7 +116,7 @@ impl Item {
     /// are checked on every write; one saved before that (M12) that can't be
     /// read is logged and the item treated as not repeating, everywhere.
     pub fn rule(&self) -> Option<Rule> {
-        let text = self.repeat.as_deref()?;
+        let text = self.recurrence_rule.as_deref()?;
         match text.parse() {
             Ok(rule) => Some(rule),
             Err(e) => {
@@ -124,19 +137,20 @@ impl Item {
             parent_id: None,
             status: (kind == Kind::Task).then_some(Status::Todo),
             priority: None,
-            due: None,
-            scheduled: None,
-            duration: None,
-            completed: None,
             start: None,
-            end: None,
-            timezone: None,
+            due: None,
+            time_zone: None,
+            duration: None,
+            estimated_duration: None,
+            completed_at: None,
             location: None,
-            repeat: None,
-            repeat_from: None,
-            occurrence: None,
-            skip: Vec::new(),
+            recurrence_rule: None,
+            recurrence_from: None,
+            recurrence_id: None,
+            excluded_recurrence_ids: Vec::new(),
+            recurrence_dates: Vec::new(),
             series_id: None,
+            uid: None,
             times: None,
             period: None,
             goal: None,
@@ -148,7 +162,7 @@ impl Item {
             sections: Vec::new(),
             tags: Vec::new(),
             extra: Map::new(),
-            created: Some(When::now()),
+            created_at: now(),
             updated_at: now(),
             etag: String::new(),
             body: Some(String::new()),
@@ -259,9 +273,21 @@ impl Content {
         }
     }
 
-    pub async fn create(&self, space_id: Uuid, kind: Kind, patch: ItemPatch) -> Result<Item> {
+    /// Create an item in `space_id`, made by `by` (whose time zone reads
+    /// times sent as instants).
+    pub async fn create(&self, space_id: Uuid, kind: Kind, patch: ItemPatch, by: Option<Uuid>) -> Result<Item> {
         let _guard = self.write_lock.lock().await;
-        self.create_inner(space_id, kind, patch, None, &self.clock.now()).await
+        self.create_inner(space_id, kind, patch, None, &self.clock.now(), by).await
+    }
+
+    /// The zone for times a patch sends as instants, when the item has none:
+    /// the user's `time_zone` setting, else UTC.
+    async fn fallback_zone(&self, by: Option<Uuid>, patch: &ItemPatch) -> Result<TimeZone> {
+        let setting = match by {
+            Some(user) if patch.has_instants() => self.settings(user).await?.time_zone,
+            _ => None,
+        };
+        Ok(setting.and_then(|name| TimeZone::get(&name).ok()).unwrap_or(TimeZone::UTC))
     }
 
     /// Create (caller holds the write lock), stamping every field with `at`.
@@ -272,8 +298,16 @@ impl Content {
         patch: ItemPatch,
         id: Option<Uuid>,
         at: &Hlc,
+        by: Option<Uuid>,
     ) -> Result<Item> {
         let mut item = Item::new(id.unwrap_or_else(Uuid::now_v7), kind, space_id);
+        if let Some(uid) = &patch.uid {
+            let uid = uid.trim();
+            if uid.is_empty() || uid.len() > 255 {
+                return Err(ContentError::invalid("invalid_uid", "`uid` must be 1 to 255 characters."));
+            }
+            item.uid = Some(uid.to_owned());
+        }
         item.title = clean_title(patch.title.as_deref().unwrap_or(""))?;
         if let Some(Some(project_id)) = patch.project_id {
             self.project_in(project_id, space_id).await?;
@@ -286,8 +320,8 @@ impl Content {
                 item.project_id = parent.project_id;
             }
         }
-        patch::apply(&mut item, &patch)?;
-        let checkin = self.kind_rules(&mut item, &patch, Write::Create, at, None).await?;
+        patch::apply(&mut item, &patch, &self.fallback_zone(by, &patch).await?)?;
+        let checkin = self.kind_rules(&mut item, &patch, Write::Create, at, by).await?;
         let item = self.store.save(&item, FIELDS, at, checkin.as_slice()).await?;
         self.notify(Changed::Space(space_id));
         Ok(item)
@@ -349,17 +383,20 @@ impl Content {
         if let Some(Some(parent_id)) = patch.parent_id {
             self.check_parent(parent_id, item.space_id, Some(id)).await?;
         }
-        patch::apply(&mut item, &patch)?;
-        let rule_before = item.repeat.clone();
+        if patch.uid.is_some() {
+            return Err(ContentError::invalid("invalid_uid", "`uid` is set when the item is created."));
+        }
+        patch::apply(&mut item, &patch, &self.fallback_zone(by, &patch).await?)?;
+        let rule_before = item.recurrence_rule.clone();
         let checkin = self.kind_rules(&mut item, &patch, Write::Update, at, by).await?;
         let mut fields = patch.fields();
         // The rules rewrote the rule (its `UNTIL`, or `COUNT` on completion).
-        if item.repeat != rule_before && !fields.contains(&"repeat") {
-            fields.push("repeat");
+        if item.recurrence_rule != rule_before && !fields.contains(&"recurrence_rule") {
+            fields.push("recurrence_rule");
         }
         if checkin.is_some() {
             // Completing moved the task: its dates and rule were written too.
-            for f in ["due", "scheduled", "repeat", "completed"] {
+            for f in ["start", "due", "recurrence_rule", "completed_at"] {
                 if !fields.contains(&f) {
                     fields.push(f);
                 }
@@ -451,12 +488,12 @@ impl Content {
 
     /// Replace each repeating event (a series) in `items` by its occurrences
     /// between `from` and `to` (a day of slack each side; callers apply the
-    /// exact day rules), leaving out skipped and overridden ones. Each entry
-    /// has `occurrence` set to its original start. Other items stay as they
-    /// are.
+    /// exact day rules), leaving out excluded and overridden ones. Each entry
+    /// has `recurrence_id` set to its original start, and the series'
+    /// duration. Other items stay as they are.
     pub async fn expand_series(&self, items: Vec<Item>, from: Option<Date>, to: Option<Date>) -> Result<Vec<Item>> {
         let series: Vec<Uuid> =
-            items.iter().filter(|i| i.repeat.is_some() && i.series_id.is_none()).map(|i| i.id).collect();
+            items.iter().filter(|i| i.recurrence_rule.is_some() && i.series_id.is_none()).map(|i| i.id).collect();
         if series.is_empty() {
             return Ok(items);
         }
@@ -467,7 +504,6 @@ impl Content {
                 out.push(item);
                 continue;
             };
-            let tz = item.timezone.as_deref().and_then(|t| TimeZone::get(t).ok());
             let year = jiff::ToSpan::days(366);
             let (from, to) = match (from, to) {
                 (Some(f), Some(t)) => (f, t),
@@ -478,30 +514,24 @@ impl Content {
                     continue;
                 }
             };
-            let lo = from.yesterday().unwrap_or(from).to_datetime(jiff::civil::Time::midnight());
+            // Long events that started before `from` still show: look back
+            // by their length.
+            let back = dates::event_duration(&item).days.saturating_add(1);
+            let lo = from.checked_sub(jiff::ToSpan::days(i64::from(back))).unwrap_or(from);
+            let lo = lo.to_datetime(jiff::civil::Time::midnight());
             let hi = to.tomorrow().unwrap_or(to).to_datetime(jiff::civil::Time::MAX);
-            let civil = |w: When| repeat::to_civil(w, tz.as_ref());
-            let not_happening: Vec<jiff::civil::DateTime> = item
-                .skip
+            let not_happening: Vec<When> = item
+                .excluded_recurrence_ids
                 .iter()
                 .copied()
                 .chain(overridden.iter().filter(|(s, _)| *s == item.id).filter_map(|(_, o)| o.parse().ok()))
-                .map(civil)
                 .collect();
-            let first = civil(start);
-            for occurrence in repeat::occurrences(start, &rule, tz.as_ref(), lo, hi) {
-                let at = civil(occurrence);
-                if not_happening.contains(&at) {
+            let zone = dates::item_zone(&item);
+            for occurrence in repeat::occurrences(start, &rule, zone.as_ref(), &item.recurrence_dates, lo, hi) {
+                if not_happening.contains(&occurrence) {
                     continue;
                 }
-                // The end keeps its distance from the start.
-                let end = match (item.end, first.until(at)) {
-                    (Some(end), Ok(span)) => {
-                        civil(end).checked_add(span).ok().and_then(|e| repeat::from_civil(end, e, tz.as_ref()))
-                    }
-                    _ => None,
-                };
-                out.push(Item { start: Some(occurrence), end, occurrence: Some(occurrence), ..item.clone() });
+                out.push(Item { start: Some(occurrence), recurrence_id: Some(occurrence), ..item.clone() });
             }
         }
         Ok(out)
@@ -510,10 +540,13 @@ impl Content {
     /// The next occurrences of a repeating task from its current one, up to
     /// `to`, at most `limit`.
     pub fn task_occurrences(&self, task: &Item, to: Date, limit: usize) -> Vec<When> {
-        let (Some(rule), Some(current)) = (task.rule(), task.occurrence) else { return Vec::new() };
-        let from = repeat::to_civil(current, None);
+        let (Some(rule), Some(current)) = (task.rule(), task.recurrence_id) else { return Vec::new() };
         let to = to.to_datetime(jiff::civil::Time::MAX);
-        repeat::occurrences(current, &rule, None, from, to).into_iter().take(limit).collect()
+        let zone = dates::item_zone(task);
+        repeat::occurrences(current, &rule, zone.as_ref(), &task.recurrence_dates, current.civil(), to)
+            .into_iter()
+            .take(limit)
+            .collect()
     }
 
     /// A task's check-ins between two days (open ends allowed).

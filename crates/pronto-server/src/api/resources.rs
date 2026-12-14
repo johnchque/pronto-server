@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
+use crate::model::{Duration, Kind, Period, Priority, RepeatFrom, Status, TimeInput, When};
 
 use crate::content::Item;
 use crate::content::patch::{ItemPatch, Nullable, nullable};
@@ -48,7 +48,8 @@ macro_rules! resource {
             /// kept as-is.
             #[schema(value_type = Object)]
             pub extra: Map<String, Value>,
-            pub created: Option<When>,
+            #[schema(value_type = String, format = DateTime)]
+            pub created_at: Timestamp,
             #[schema(value_type = String, format = DateTime)]
             pub updated_at: Timestamp,
             /// Changes on every write. Send it back as `If-Match` so you never
@@ -72,7 +73,7 @@ macro_rules! resource {
                     $( $field, )*
                     tags: item.tags,
                     extra: item.extra,
-                    created: item.created,
+                    created_at: item.created_at,
                     updated_at: item.updated_at,
                     etag: item.etag,
                     body: item.body,
@@ -95,7 +96,7 @@ resource!(
 );
 
 resource!(
-    /// Something to do.
+    /// Something to do (iCalendar `VTODO`).
     Task: Kind::Task,
     {
         project_id: Option<Uuid> = |i| i.project_id,
@@ -104,52 +105,66 @@ resource!(
         section: Option<String> = |i| i.section.clone(),
         status: Status = |i| i.status.unwrap_or_default(),
         priority: Option<Priority> = |i| i.priority,
-        /// Deadline.
+        /// When you plan to do it (iCal `DTSTART`). A task shows up on this
+        /// day, else on `due`.
+        start: Option<When> = |i| i.start,
+        /// The deadline (iCal `DUE`).
         due: Option<When> = |i| i.due,
-        /// When you plan to do it. A task shows up on this day, else on `due`.
-        scheduled: Option<When> = |i| i.scheduled,
-        /// How long it takes, in minutes (1–10080). With a `scheduled` time it's
-        /// a block on the calendar; without one, an estimate. Missing: not set
-        /// (apps pick their own default, e.g. 15).
-        #[schema(minimum = 1, maximum = 10080)]
-        duration_minutes: Option<u32> = |i| i.duration,
+        /// IANA zone `start` and `due` are in; `null`: floating (the same
+        /// wall-clock time anywhere).
+        time_zone: Option<String> = |i| i.time_zone.clone(),
+        /// How long the work takes (ISO 8601, PT1M–P7D). With a `start` time
+        /// it's a block on the calendar. `null`: not set (apps pick their own
+        /// default, e.g. 15 minutes).
+        estimated_duration: Option<Duration> = |i| i.estimated_duration,
         /// When it was done or cancelled.
-        completed: Option<When> = |i| i.completed,
+        #[schema(value_type = Option<String>, format = DateTime)]
+        completed_at: Option<Timestamp> = |i| i.completed_at,
         /// Repeats it: iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`.
-        repeat: Option<String> = |i| i.repeat.clone(),
+        recurrence_rule: Option<String> = |i| i.recurrence_rule.clone(),
         /// What the next date counts from: `schedule` or `completion`.
-        repeat_from: Option<RepeatFrom> = |i| i.repeat.as_ref().map(|_| i.repeat_from.unwrap_or_default()),
+        recurrence_from: Option<RepeatFrom> =
+            |i| i.recurrence_rule.as_ref().map(|_| i.recurrence_from.unwrap_or_default()),
         /// For a repeating task: the rule date this open task stands for.
-        /// Moving `scheduled`/`due` moves only this occurrence; completing
-        /// it moves the task to the next one.
-        occurrence: Option<When> = |i| i.occurrence,
+        /// Moving `start`/`due` moves only this occurrence; completing it
+        /// moves the task to the next one.
+        recurrence_id: Option<When> = |i| i.recurrence_id,
+        /// iCalendar `UID` (the `id` unless it came from elsewhere).
+        uid: String = |i| i.uid.clone().unwrap_or_else(|| i.id.to_string()),
     }
 );
 
 resource!(
-    /// Something that happens at a time.
+    /// Something that happens at a time (iCalendar `VEVENT`).
     Event: Kind::Event,
     {
         project_id: Option<Uuid> = |i| i.project_id,
         section: Option<String> = |i| i.section.clone(),
-        /// A date for all-day events, else a time.
+        /// A date for all-day events, else a local time (iCal `DTSTART`).
         start: When = |i| i.start.expect("the database guarantees events have a start"),
-        /// Inclusive; missing means the same day as `start`.
-        end: Option<When> = |i| i.end,
-        /// IANA zone, e.g. `Europe/Berlin`. Missing: floating local time.
-        timezone: Option<String> = |i| i.timezone.clone(),
+        /// How long (ISO 8601, e.g. `PT1H`; all-day: `P1D` per day). The
+        /// end is `start + duration`, exclusive.
+        duration: Duration = |i| crate::content::dates::event_duration(i),
+        /// IANA zone `start` is in; `null`: floating.
+        time_zone: Option<String> = |i| i.time_zone.clone(),
         location: Option<String> = |i| i.location.clone(),
         /// Repeats it: iCalendar RRULE. In date-range lists, a series shows
-        /// once per occurrence (with `occurrence` set).
-        repeat: Option<String> = |i| i.repeat.clone(),
-        /// Series: occurrences that don't happen (their original starts).
-        skip: Vec<When> = |i| i.skip.clone(),
+        /// once per occurrence (with `recurrence_id` set).
+        recurrence_rule: Option<String> = |i| i.recurrence_rule.clone(),
+        /// Series: occurrences that don't happen, by original start (iCal
+        /// `EXDATE`).
+        excluded_recurrence_ids: Vec<When> = |i| i.excluded_recurrence_ids.clone(),
+        /// Series: extra one-off occurrences (iCal `RDATE`).
+        recurrence_dates: Vec<When> = |i| i.recurrence_dates.clone(),
         /// An override: the series it changes one occurrence of.
         series_id: Option<Uuid> = |i| i.series_id,
-        /// The original start of this occurrence: on an override, the one it
-        /// replaces; on an entry of an expanded series, which occurrence it
-        /// is. `null` for a plain event or a series as stored.
-        occurrence: Option<When> = |i| i.occurrence,
+        /// The original start of this occurrence (iCal `RECURRENCE-ID`): on
+        /// an override, the one it replaces; on an entry of an expanded
+        /// series, which occurrence it is. `null` for a plain event or a
+        /// series as stored.
+        recurrence_id: Option<When> = |i| i.recurrence_id,
+        /// iCalendar `UID` (the `id` unless it came from elsewhere).
+        uid: String = |i| i.uid.clone().unwrap_or_else(|| i.id.to_string()),
     }
 );
 
@@ -170,9 +185,9 @@ resource!(
         section: Option<String> = |i| i.section.clone(),
         /// "On certain days": an iCalendar RRULE, e.g.
         /// `FREQ=WEEKLY;BYDAY=MO,WE,FR`. `null` when `times` is set.
-        repeat: Option<String> = |i| i.repeat.clone(),
+        recurrence_rule: Option<String> = |i| i.recurrence_rule.clone(),
         /// "`times` per `period`" (e.g. 3 a week), on any days. `null` when
-        /// `repeat` is set.
+        /// `recurrence_rule` is set.
         times: Option<u32> = |i| i.times,
         period: Option<Period> = |i| i.period,
         /// An amount per day (e.g. 8); a day is done when a check-in reaches
@@ -337,33 +352,44 @@ write_bodies!(CreateTask, TaskPatch,
         /// Makes it a subtask. Without `project_id`, it joins the parent's project.
         parent_id: Uuid,
         section: String,
-        /// Setting `done` or `cancelled` stamps `completed`; `todo` clears it.
+        /// Setting `done` or `cancelled` stamps `completed_at`; `todo` clears it.
         status: Status,
         priority: Priority,
-        /// Deadline.
-        due: When,
         /// When you plan to do it.
-        scheduled: When,
-        /// How long it takes, in minutes (1–10080).
-        #[schema(minimum = 1, maximum = 10080)]
-        duration_minutes: u32,
-        completed: When,
+        start: TimeInput,
+        /// The deadline.
+        due: TimeInput,
+        /// IANA zone for `start` and `due`; `null`: floating. Times sent as
+        /// instants without it use your `time_zone` setting (else UTC).
+        time_zone: String,
+        /// ISO 8601, PT1M–P7D.
+        estimated_duration: Duration,
         /// Repeats it (iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`). Needs
-        /// `scheduled` or `due`. Stored in canonical form.
-        repeat: String,
-        /// `schedule` (default): the next date follows `repeat`.
+        /// `start` or `due`. Stored in canonical form.
+        recurrence_rule: String,
+        /// `schedule` (default): the next date follows the rule.
         /// `completion`: counted from the day it was last done (only
         /// `FREQ` and `INTERVAL` count, e.g. `FREQ=DAILY;INTERVAL=3`).
-        repeat_from: RepeatFrom,
+        recurrence_from: RepeatFrom,
     }
-    plain {}
-    create_only {}
+    plain {
+        /// When it was done (an RFC 3339 instant); set by the server when
+        /// `status` changes, unless sent too.
+        #[serde(default, deserialize_with = "nullable")]
+        #[schema(value_type = Option<String>, format = DateTime)]
+        completed_at: Nullable<Timestamp>,
+    }
+    create_only {
+        /// iCalendar `UID`, for items that come from another calendar.
+        /// Default: the `id`.
+        uid: String,
+    }
     update_only {
         /// With `status` done or cancelled on a repeating task: the occurrence
-        /// you complete or skip (the `occurrence` you have). Default: the
+        /// you complete or skip (the `recurrence_id` you have). Default: the
         /// current one. Send it from sync, so two devices completing the same
         /// occurrence move the task on once.
-        occurrence: When,
+        recurrence_id: When,
     }
 );
 
@@ -372,25 +398,33 @@ write_bodies!(CreateEvent, EventPatch,
         project_id: Uuid,
         section: String,
         /// Required when creating.
-        start: When,
-        end: When,
-        timezone: String,
+        start: TimeInput,
+        /// ISO 8601. Default: `P1D` for all-day events, else zero.
+        duration: Duration,
+        /// IANA zone for `start`; `null`: floating. A `start` sent as an
+        /// instant without it uses your `time_zone` setting (else UTC).
+        time_zone: String,
         location: String,
         /// Repeats it (iCalendar RRULE). Stored in canonical form.
-        repeat: String,
+        recurrence_rule: String,
     }
     plain {
         /// Occurrences of the series that don't happen (their original
-        /// starts, as in the series). Replaces the list.
-        skip: Option<Vec<When>>,
+        /// starts). Replaces the list.
+        excluded_recurrence_ids: Option<Vec<When>>,
+        /// Extra one-off occurrences. Replaces the list.
+        recurrence_dates: Option<Vec<When>>,
     }
     create_only {
         /// Makes this event the override of one occurrence of that series
-        /// (a repeating event in the same space); needs `occurrence`.
+        /// (a repeating event in the same space); needs `recurrence_id`.
         series_id: Uuid,
         /// With `series_id`: the original start of the occurrence this event
         /// replaces. Delete the override to bring the original back.
-        occurrence: When,
+        recurrence_id: When,
+        /// iCalendar `UID`, for events that come from another calendar.
+        /// Default: the `id`.
+        uid: String,
     }
     update_only {}
 );
@@ -411,7 +445,7 @@ write_bodies!(CreateHabit, HabitPatch,
         section: String,
         /// "On certain days" (an RRULE). A new habit with no schedule is
         /// daily. Clear it (`null`) when switching to `times`.
-        repeat: String,
+        recurrence_rule: String,
         /// 1–7 a week, 1–31 a month; with `period`.
         times: u32,
         period: Period,
@@ -445,7 +479,7 @@ pub struct CheckinView {
     pub by_user: Option<Uuid>,
     /// When it was recorded.
     #[schema(value_type = String, format = DateTime)]
-    pub at: Timestamp,
+    pub recorded_at: Timestamp,
 }
 
 impl From<Checkin> for CheckinView {
@@ -458,7 +492,7 @@ impl From<Checkin> for CheckinView {
             amount: c.amount,
             note: c.note,
             by_user: c.by_user,
-            at: c.at,
+            recorded_at: c.at,
         }
     }
 }

@@ -75,9 +75,11 @@ Five kinds of item, each with its own API type:
 
 - **project**: a container with its own metadata (color, sections) and an
   overview document in its body. Projects nest (`project_id`).
-- **task**: something to do (status, due, scheduled, duration, priority,
-  repeat, subtasks).
-- **event**: something that happens at a time (start, end, location).
+- **task**: something to do (status, start, due, estimated duration,
+  priority, recurrence, subtasks); iCalendar `VTODO`.
+- **event**: something that happens at a time (start, duration, location,
+  recurrence); iCalendar `VEVENT`. Dates are local time in the item's
+  `time_zone` (or floating); see plans/m14-standards.md.
 - **note**: a document: meeting notes, references, anything to keep.
 - **habit**: something to do regularly (a schedule, an optional goal),
   tracked with daily check-ins; the server computes what's due and the
@@ -137,7 +139,7 @@ clocks (`content/hlc.rs`):
   reused. Deleting a project deletes everything in it; deleting a task
   deletes its subtasks.
 
-**Settings** (`theme`, `timezone`) are per user and sync the same way: each
+**Settings** (`theme`, `time_zone`, `week_start`) are per user and sync the same way: each
 setting has its own clock (latest edit wins), a change takes a change
 number from the same sequence as items, pulls include the settings when
 they changed after the cursor, pushes may carry a settings change, and
@@ -249,7 +251,7 @@ M8.6 → M15, M9 → M16, M10 → M17).
 | M11 | ✅ Sharing: shared spaces, members by username with roles (owner, editor, contributor), moving projects between spaces | Your partner edits a shared project |
 | M12 | ✅ Recurring tasks and events: `RRULE` as RFC 5545 defines it (the subset Pronto uses, on jiff), one server rule for the next date and for what completing a recurring task does, and **single occurrences**: change or delete only one (stored like iCal's `EXDATE` and `RECURRENCE-ID`), or "this and following". Lists expand occurrences within their date range. Calendar compatibility depends on this: see [plans/m15-calendars.md](plans/m15-calendars.md) | A weekly task comes back for next week when completed; one meeting of a weekly series can be moved or skipped |
 | M13 | ✅ Habits: a `habit` kind with a schedule and optional goal, daily check-ins (synced), streaks and stats as server rules. Plan: [plans/m13-habits.md](plans/m13-habits.md) | Check in on the phone, see the streak on the Mac |
-| M14 | Consistency and standards alignment: one time model (local time + IANA zone, ISO 8601 durations, UTC instants), calendar vocabulary (`recurrence_rule`, `recurrence_id`, `uid`), `BYSETPOS`/`RDATE`, internal cleanups. Breaking for apps, once. Plan: [plans/m14-standards.md](plans/m14-standards.md) | Every date and rule maps to iCalendar and JSCalendar without lossy conversions |
+| M14 | ✅ Consistency and standards alignment: one time model (local time + IANA zone, ISO 8601 durations, UTC instants), calendar vocabulary (`recurrence_rule`, `recurrence_id`, `uid`), `BYSETPOS`/`RDATE`, internal cleanups. Breaking for apps, once. Plan: [plans/m14-standards.md](plans/m14-standards.md) | Every date and rule maps to iCalendar and JSCalendar without lossy conversions |
 | M15 | Calendars: a private feed for Apple and Google Calendar (read-only, `webcal://`), and importing other calendars into Pronto by their iCal address. Plan: [plans/m15-calendars.md](plans/m15-calendars.md) | Pronto items show in Apple and Google Calendar; your Google events show in Pronto |
 | M16 | Reminders: stored on items (e.g. "15 minutes before"); each app schedules its own local notifications. No server push for now | A reminder set on the phone rings on the Mac too |
 | M17 | Attachments. Needs a storage decision first: Postgres (simple, small files) or EU object storage (photos, PDFs) | A photo on a task syncs to every device |

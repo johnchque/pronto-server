@@ -96,12 +96,13 @@ pub struct PullQuery {
 }
 
 /// The `fields` of a check-in mutation (`kind: checkin`, `op: update`);
-/// `item_id` is the check-in's id, a UUIDv5 of `{habit_id}/{day}` in the
+/// the mutation's `item_id` is the check-in's id, a UUIDv5 of `{item_id}/{day}` in the
 /// namespace `1c4e7b2a-9f30-4d61-8a5e-0b7c2d94e613`. Deletes need no fields.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckinFields {
-    pub habit_id: Uuid,
+    /// The habit or task it's for.
+    pub item_id: Uuid,
     #[schema(value_type = String, format = Date)]
     pub day: jiff::civil::Date,
     pub state: CheckinState,
@@ -392,7 +393,7 @@ pub async fn push(
         None => None,
         Some(change) => {
             let wanted = usize::from(change.fields.theme.is_some())
-                + usize::from(change.fields.timezone.is_some())
+                + usize::from(change.fields.time_zone.is_some())
                 + usize::from(change.fields.week_start.is_some());
             Some(
                 match state.content.update_settings(auth.user.id, change.fields.into(), None, Some(&change.at)).await {
@@ -520,20 +521,20 @@ async fn to_checkin_mutation(
                 && let Some(habit) = state.content.get(existing.item_id, false).await?
                 && spaces.iter().any(|s| s.id == habit.space_id)
             {
-                super::habits::check_remove(spaces, habit.space_id, existing.by_user, user)?;
+                super::checkins::check_remove(spaces, habit.space_id, existing.by_user, user)?;
             }
             None
         }
         MutationOp::Create | MutationOp::Update => {
             let f: CheckinFields = serde_json::from_value(Value::Object(raw.fields.unwrap_or_default()))
                 .map_err(|e| ApiError::bad_request("invalid_body", e.to_string()))?;
-            if Checkin::id_for(f.habit_id, f.day) != raw.item_id {
+            if Checkin::id_for(f.item_id, f.day) != raw.item_id {
                 return Err(ApiError::bad_request(
                     "invalid_mutation",
-                    "A check-in's `item_id` must be the UUIDv5 of `{habit_id}/{day}` (see `CheckinFields`).",
+                    "A check-in's `item_id` must be the UUIDv5 of `{item_id}/{day}` from its fields (see `CheckinFields`).",
                 ));
             }
-            Some((f.habit_id, f.day, CheckinChange { state: f.state, amount: f.amount, note: f.note }))
+            Some((f.item_id, f.day, CheckinChange { state: f.state, amount: f.amount, note: f.note }))
         }
     };
     Ok(CheckinMutation { id: raw.id, op: op(raw.op), checkin_id: raw.item_id, target, at: raw.at })

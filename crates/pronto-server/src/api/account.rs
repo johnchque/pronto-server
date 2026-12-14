@@ -106,8 +106,8 @@ pub async fn revoke_device(
 pub struct SettingsView {
     pub theme: Theme,
     /// IANA name, e.g. `Europe/Berlin`; `null` when not set. Lists and
-    /// filters use it when a request has no `tz`.
-    pub timezone: Option<String>,
+    /// filters use it when a request has no `time_zone`.
+    pub time_zone: Option<String>,
     /// The first day of the week: for "times a week" habits and week views.
     pub week_start: WeekStart,
     /// When they last changed; `null` if never.
@@ -119,7 +119,13 @@ pub struct SettingsView {
 
 impl From<Settings> for SettingsView {
     fn from(s: Settings) -> Self {
-        Self { theme: s.theme, timezone: s.timezone, week_start: s.week_start, updated_at: s.updated_at, etag: s.etag }
+        Self {
+            theme: s.theme,
+            time_zone: s.time_zone,
+            week_start: s.week_start,
+            updated_at: s.updated_at,
+            etag: s.etag,
+        }
     }
 }
 
@@ -134,7 +140,7 @@ pub struct SettingsPatch {
     /// IANA name, e.g. `Europe/Berlin`; `null` clears it.
     #[serde(default, deserialize_with = "crate::content::patch::nullable")]
     #[schema(value_type = Option<String>)]
-    pub timezone: Option<Option<String>>,
+    pub time_zone: Option<Option<String>>,
     /// `monday` or `sunday`; `null` resets it to `monday`.
     #[serde(default, deserialize_with = "crate::content::patch::nullable")]
     #[schema(value_type = Option<WeekStart>)]
@@ -143,7 +149,7 @@ pub struct SettingsPatch {
 
 impl From<SettingsPatch> for settings::SettingsPatch {
     fn from(p: SettingsPatch) -> Self {
-        Self { theme: p.theme, timezone: p.timezone, week_start: p.week_start }
+        Self { theme: p.theme, time_zone: p.time_zone, week_start: p.week_start }
     }
 }
 
@@ -169,7 +175,7 @@ pub async fn get_settings(State(state): State<Arc<AppState>>, auth: AuthUser) ->
     request_body = SettingsPatch,
     responses(
         (status = 200, body = SettingsView, headers(("ETag" = String))),
-        (status = 400, description = "Invalid request (e.g. `invalid_timezone`)", body = ErrorBody),
+        (status = 400, description = "Invalid request (e.g. `invalid_time_zone`)", body = ErrorBody),
         (status = 401, description = "Missing or invalid token", body = ErrorBody),
         (status = 412, description = "Changed since your etag; reload and retry", body = ErrorBody),
     ))]

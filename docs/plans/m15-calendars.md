@@ -18,11 +18,11 @@ to it, so most of the mapping is direct:
 
 | Pronto | iCalendar | Notes |
 |---|---|---|
-| Event (`start`, `end`, `location`, `timezone`) | `VEVENT` (`DTSTART`, `DTEND`, `LOCATION`, `TZID`) | **All-day `end` is inclusive in Pronto, exclusive in iCal**: add a day when converting |
-| Task (`due`, `scheduled`, `duration_minutes`, `status`, `priority`, `completed`, `parent_id`) | `VTODO` (`DUE`, `DTSTART`, `DURATION`, `STATUS`, `PRIORITY`, `COMPLETED`, `RELATED-TO`) | Priority: urgent 1, high 3, medium 5, low 9 |
-| `repeat` | `RRULE` | Same syntax (M12 implements RFC 5545's rules) |
-| Date / floating time / instant | `VALUE=DATE` / floating / UTC or `TZID` | Same three forms |
-| `id` | `UID` | Stable, as iCal requires |
+| Event (`start`, `duration`, `time_zone`, `location`) | `VEVENT` (`DTSTART`, `DURATION`, `TZID`, `LOCATION`) | Direct (M14) |
+| Task (`start`, `due`, `estimated_duration`, `status`, `priority`, `completed_at`, `parent_id`) | `VTODO` (`DTSTART`, `DUE`, `DURATION`, `STATUS`, `PRIORITY`, `COMPLETED`, `RELATED-TO`) | Priority: urgent 1, high 3, medium 5, low 9 |
+| `recurrence_rule`, `excluded_recurrence_ids`, `recurrence_dates`, `recurrence_id` | `RRULE`, `EXDATE`, `RDATE`, `RECURRENCE-ID` | Direct (M12, M14) |
+| Date / local time + `time_zone` / instants (`_at`) | `VALUE=DATE` / `TZID` or floating / UTC | Same forms |
+| `uid` | `UID` | The `id` unless imported |
 | `tags` | `CATEGORIES` | |
 | Project | a calendar (in a feed: one per project, or one for everything) | |
 | Note | `VJOURNAL` | Hardly any app shows journals: not exported |
@@ -40,7 +40,7 @@ A private subscription URL per user, read-only:
 `https://…/api/v1/calendar/<secret>.ics` (`webcal://` for one-click
 subscribe).
 
-- **Contents:** events, and tasks with a `scheduled` time as time blocks
+- **Contents:** events, and tasks with a `start` time as time blocks
   (`VEVENT`s, because calendar apps don't show `VTODO`s from feeds), with
   their recurrence rules and exceptions.
 - **Scope:** all your spaces, or one space or project per feed.

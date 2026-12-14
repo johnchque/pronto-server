@@ -45,18 +45,18 @@ async fn defaults_then_changes(pool: PgPool) {
     let res = s.get("/api/v1/me/settings", &t).await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.body["theme"], "system");
-    assert_eq!(res.body["timezone"], Value::Null);
+    assert_eq!(res.body["time_zone"], Value::Null);
     assert_eq!(res.body["updated_at"], Value::Null);
     let etag = res.header("etag").unwrap().to_owned();
 
-    let res = s.patch("/api/v1/me/settings", &t, json!({ "theme": "dark", "timezone": "Europe/Berlin" })).await;
+    let res = s.patch("/api/v1/me/settings", &t, json!({ "theme": "dark", "time_zone": "Europe/Berlin" })).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-    assert_eq!((res.body["theme"].as_str(), res.body["timezone"].as_str()), (Some("dark"), Some("Europe/Berlin")));
+    assert_eq!((res.body["theme"].as_str(), res.body["time_zone"].as_str()), (Some("dark"), Some("Europe/Berlin")));
     assert!(res.body["updated_at"].is_string());
 
     // Absent keeps, null goes back to the default.
-    let res = s.patch("/api/v1/me/settings", &t, json!({ "timezone": null })).await;
-    assert_eq!((res.body["theme"].as_str(), &res.body["timezone"]), (Some("dark"), &Value::Null));
+    let res = s.patch("/api/v1/me/settings", &t, json!({ "time_zone": null })).await;
+    assert_eq!((res.body["theme"].as_str(), &res.body["time_zone"]), (Some("dark"), &Value::Null));
     let res = s.patch("/api/v1/me/settings", &t, json!({ "theme": null })).await;
     assert_eq!(res.body["theme"], "system");
     let res = s.patch("/api/v1/me/settings", &t, json!({ "theme": "dark" })).await;
@@ -78,7 +78,7 @@ async fn defaults_then_changes(pool: PgPool) {
 async fn validation(pool: PgPool) {
     let (s, t, _) = setup(pool).await;
     for (body, code) in [
-        (json!({ "timezone": "Mars/Olympus" }), "invalid_timezone"),
+        (json!({ "time_zone": "Mars/Olympus" }), "invalid_time_zone"),
         (json!({ "theme": "purple" }), "invalid_body"),
         (json!({ "language": "de" }), "invalid_body"),
     ] {
@@ -89,7 +89,7 @@ async fn validation(pool: PgPool) {
     assert_eq!(s.get("/api/v1/me/settings", &t).await.body["etag"], "0", "nothing was written");
 
     // Zone names are matched case-insensitively and stored as written.
-    let res = s.patch("/api/v1/me/settings", &t, json!({ "timezone": "europe/berlin" })).await;
+    let res = s.patch("/api/v1/me/settings", &t, json!({ "time_zone": "europe/berlin" })).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
 }
 
@@ -97,14 +97,14 @@ async fn validation(pool: PgPool) {
 async fn lists_use_the_timezone_setting(pool: PgPool) {
     let (s, t, _) = setup(pool).await;
     // 23:30 UTC on the 5th is already the 6th in Berlin.
-    s.post("/api/v1/tasks", Some(&t), json!({ "title": "Late call", "scheduled": "2026-12-05T23:30:00Z" })).await;
-    let on_the_6th = "/api/v1/tasks?date_from=2026-12-06&date_to=2026-12-06";
+    s.post("/api/v1/tasks", Some(&t), json!({ "title": "Late call", "start": "2026-12-05T23:30:00Z" })).await;
+    let on_the_6th = "/api/v1/tasks?from=2026-12-06&to=2026-12-06";
     let titles = |v: &Value| v["items"].as_array().unwrap().len();
 
     assert_eq!(titles(&s.get(on_the_6th, &t).await.body), 0, "UTC without a setting");
-    s.patch("/api/v1/me/settings", &t, json!({ "timezone": "Europe/Berlin" })).await;
+    s.patch("/api/v1/me/settings", &t, json!({ "time_zone": "Europe/Berlin" })).await;
     assert_eq!(titles(&s.get(on_the_6th, &t).await.body), 1, "the setting applies");
-    assert_eq!(titles(&s.get(&format!("{on_the_6th}&tz=UTC"), &t).await.body), 0, "an explicit tz wins");
+    assert_eq!(titles(&s.get(&format!("{on_the_6th}&time_zone=UTC"), &t).await.body), 0, "an explicit tz wins");
 }
 
 #[sqlx::test]
@@ -140,22 +140,22 @@ async fn settings_sync_between_devices(pool: PgPool) {
             "/api/v1/sync",
             Some(&phone),
             json!({ "mutations": [], "settings": { "at": at(1000, "phone"),
-                    "fields": { "theme": "light", "timezone": "Europe/Lisbon" } } }),
+                    "fields": { "theme": "light", "time_zone": "Europe/Lisbon" } } }),
         )
         .await;
     assert_eq!(res.body["settings"]["status"], "applied");
     let now = s.get("/api/v1/me/settings", &laptop).await.body;
-    assert_eq!((now["theme"].as_str(), now["timezone"].as_str()), (Some("light"), Some("Europe/Lisbon")));
+    assert_eq!((now["theme"].as_str(), now["time_zone"].as_str()), (Some("light"), Some("Europe/Lisbon")));
 
     let bad = s
         .post(
             "/api/v1/sync",
             Some(&phone),
-            json!({ "mutations": [], "settings": { "at": at(2000, "phone"), "fields": { "timezone": "Nowhere" } } }),
+            json!({ "mutations": [], "settings": { "at": at(2000, "phone"), "fields": { "time_zone": "Nowhere" } } }),
         )
         .await;
     assert_eq!(bad.body["settings"]["status"], "rejected");
-    assert_eq!(bad.body["settings"]["error"]["code"], "invalid_timezone");
+    assert_eq!(bad.body["settings"]["error"]["code"], "invalid_time_zone");
 }
 
 #[sqlx::test]

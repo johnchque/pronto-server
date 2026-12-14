@@ -1,7 +1,7 @@
 //! The item store in Postgres: projects, tasks, events and notes (the source
 //! of truth), plus sync bookkeeping (the change log and per-field clocks).
 //!
-//! The schema is in `migrations/0001_init.sql`.
+//! The schema is in `migrations/` (0001 and the changes after it).
 
 use std::collections::HashMap;
 
@@ -15,7 +15,9 @@ use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 pub use crate::model::{CheckinState, SyncKind};
-use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
+use sqlx::postgres::types::PgInterval;
+
+use crate::model::{Duration, Kind, Period, Priority, RepeatFrom, Status, When};
 
 use super::Item;
 use super::hlc::Hlc;
@@ -107,7 +109,7 @@ pub struct Filter {
     /// Case-insensitive, like Obsidian tags.
     pub tag: Option<String>,
     /// Coarse date window (a day of slack each side, so time zones can be
-    /// applied exactly afterwards): tasks by `scheduled`/`due`, events by the
+    /// applied exactly afterwards): tasks by `start`/`due`, events by the
     /// days they cover.
     pub date_from: Option<Date>,
     pub date_to: Option<Date>,
@@ -368,7 +370,7 @@ impl Store {
         if series.is_empty() {
             return Ok(Vec::new());
         }
-        sqlx::query_as("SELECT series_id, occurrence FROM items WHERE series_id = ANY($1)")
+        sqlx::query_as("SELECT series_id, recurrence_id FROM items WHERE series_id = ANY($1)")
             .bind(series)
             .fetch_all(&self.pool)
             .await
@@ -477,39 +479,54 @@ impl Store {
     /// `user`'s stored settings, if they ever changed any.
     pub async fn settings(&self, user: Uuid) -> sqlx::Result<Option<SettingsRow>> {
         sqlx::query_as(
-            "SELECT theme, timezone, theme_clock, timezone_clock, week_start, week_start_clock, seq, version,
-                    updated_at
-             FROM user_settings WHERE user_id = $1",
+            "SELECT theme, time_zone, week_start, seq, version, updated_at FROM user_settings WHERE user_id = $1",
         )
         .bind(user)
         .fetch_optional(&self.pool)
         .await
     }
 
-    /// Store `user`'s settings with a new change number and version.
-    pub async fn save_settings(&self, user: Uuid, row: &SettingsRow) -> sqlx::Result<SettingsRow> {
+    /// When each of `user`'s settings was last written.
+    pub async fn setting_clocks(&self, user: Uuid) -> sqlx::Result<HashMap<String, Hlc>> {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT field, clock FROM setting_clocks WHERE user_id = $1")
+            .bind(user)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().filter_map(|(field, clock)| Some((field, clock.parse().ok()?))).collect())
+    }
+
+    /// Store `user`'s settings with a new change number and version, and
+    /// record that `fields` were written at `clock`.
+    pub async fn save_settings(
+        &self,
+        user: Uuid,
+        row: &SettingsRow,
+        fields: &[&str],
+        clock: &Hlc,
+    ) -> sqlx::Result<SettingsRow> {
         let mut tx = self.begin_write().await?;
         let saved = sqlx::query_as(
-            "INSERT INTO user_settings
-                 (user_id, theme, timezone, theme_clock, timezone_clock, week_start, week_start_clock, seq,
-                  version, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, nextval('change_seq'), 1, now())
+            "INSERT INTO user_settings (user_id, theme, time_zone, week_start, seq, version, updated_at)
+             VALUES ($1, $2, $3, $4, nextval('change_seq'), 1, now())
              ON CONFLICT (user_id) DO UPDATE SET
-                 theme = excluded.theme, timezone = excluded.timezone, theme_clock = excluded.theme_clock,
-                 timezone_clock = excluded.timezone_clock, week_start = excluded.week_start,
-                 week_start_clock = excluded.week_start_clock, seq = excluded.seq,
-                 version = user_settings.version + 1, updated_at = excluded.updated_at
-             RETURNING theme, timezone, theme_clock, timezone_clock, week_start, week_start_clock, seq, version,
-                       updated_at",
+                 theme = excluded.theme, time_zone = excluded.time_zone, week_start = excluded.week_start,
+                 seq = excluded.seq, version = user_settings.version + 1, updated_at = excluded.updated_at
+             RETURNING theme, time_zone, week_start, seq, version, updated_at",
         )
         .bind(user)
         .bind(&row.theme)
-        .bind(&row.timezone)
-        .bind(&row.theme_clock)
-        .bind(&row.timezone_clock)
+        .bind(&row.time_zone)
         .bind(&row.week_start)
-        .bind(&row.week_start_clock)
         .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO setting_clocks (user_id, field, clock) SELECT $1, f, $3 FROM unnest($2::text[]) AS f
+             ON CONFLICT (user_id, field) DO UPDATE SET clock = excluded.clock",
+        )
+        .bind(user)
+        .bind(fields)
+        .bind(clock.to_string())
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(saved)
@@ -541,11 +558,8 @@ impl Store {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SettingsRow {
     pub theme: String,
-    pub timezone: Option<String>,
-    pub theme_clock: Option<String>,
-    pub timezone_clock: Option<String>,
+    pub time_zone: Option<String>,
     pub week_start: String,
-    pub week_start_clock: Option<String>,
     pub seq: i64,
     pub version: i64,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
@@ -599,10 +613,11 @@ async fn write_checkin(tx: &mut Transaction<'_, Postgres>, c: &Checkin, space_id
 
 /// Every item column, from `items i`.
 const COLUMNS: &str = "i.id, i.kind, i.space_id, i.project_id, i.title, i.section, i.parent_id, i.status,
-    i.priority, i.due, i.scheduled, i.duration, i.completed, i.start_at, i.end_at, i.timezone, i.location, i.repeat,
-    i.repeat_from, i.occurrence, i.skip, i.series_id,
-    i.habit_times, i.habit_period, i.habit_goal, i.habit_unit, i.habit_start, i.archived,
-    i.color, i.sections, i.created, i.updated_at, i.version, i.extra, i.tags";
+    i.priority, i.start_date, i.start_time, i.due_date, i.due_time, i.time_zone, i.duration, i.estimated_duration,
+    i.completed_at, i.location, i.recurrence_rule, i.recurrence_from, i.recurrence_id, i.excluded_recurrence_ids,
+    i.recurrence_dates, i.series_id, i.uid,
+    i.habit_times, i.habit_period, i.habit_goal, i.habit_unit, i.starts_on, i.archived,
+    i.color, i.sections, i.created_at, i.updated_at, i.version, i.extra, i.tags";
 
 fn body_column(with_body: bool) -> &'static str {
     if with_body { "i.body" } else { "NULL" }
@@ -671,18 +686,18 @@ fn push_filter(q: &mut QueryBuilder<Postgres>, filter: &Filter) {
         q.push(" AND i.tag_keys @> ARRAY[").push_bind(tag.to_lowercase()).push("]");
     }
     if filter.date_from.is_some() || filter.date_to.is_some() {
-        let from = filter.date_from.and_then(|d| d.yesterday().ok()).map(|d| d.to_string());
-        let to = filter.date_to.and_then(|d| d.tomorrow().ok()).map(|d| d.to_string());
-        // Dates are stored in their written form, whose first 10 characters
-        // are always the calendar date.
+        // A day of slack each side: callers apply time zones exactly.
+        let from = filter.date_from.and_then(|d| d.yesterday().ok()).map(jiff_sqlx::Date::from);
+        let to = filter.date_to.and_then(|d| d.tomorrow().ok()).map(jiff_sqlx::Date::from);
         let (first_day, last_day) = match filter.kind {
-            Some(Kind::Event) => ("left(i.start_at, 10)", "left(coalesce(i.end_at, i.start_at), 10)"),
-            _ => ("left(coalesce(i.scheduled, i.due), 10)", "left(coalesce(i.scheduled, i.due), 10)"),
+            // An event's last day: start plus its duration.
+            Some(Kind::Event) => ("i.start_date", "(i.start_date + coalesce(i.duration, interval '1 day'))::date"),
+            _ => ("coalesce(i.start_date, i.due_date)", "coalesce(i.start_date, i.due_date)"),
         };
         q.push(format!(" AND {first_day} IS NOT NULL"));
         if let Some(from) = from {
             // A repeating event can have occurrences long after its start.
-            q.push(format!(" AND ({last_day} >= ")).push_bind(from).push(" OR i.repeat IS NOT NULL)");
+            q.push(format!(" AND ({last_day} >= ")).push_bind(from).push(" OR i.recurrence_rule IS NOT NULL)");
         }
         if let Some(to) = to {
             q.push(format!(" AND {first_day} <= ")).push_bind(to);
@@ -726,34 +741,76 @@ struct Row {
     parent_id: Option<Uuid>,
     status: Option<String>,
     priority: Option<i16>,
-    due: Option<String>,
-    scheduled: Option<String>,
-    duration: Option<i32>,
-    completed: Option<String>,
-    start_at: Option<String>,
-    end_at: Option<String>,
-    timezone: Option<String>,
+    start_date: Option<jiff_sqlx::Date>,
+    start_time: Option<jiff_sqlx::Time>,
+    due_date: Option<jiff_sqlx::Date>,
+    due_time: Option<jiff_sqlx::Time>,
+    time_zone: Option<String>,
+    duration: Option<PgInterval>,
+    estimated_duration: Option<PgInterval>,
+    completed_at: Option<jiff_sqlx::Timestamp>,
     location: Option<String>,
-    repeat: Option<String>,
-    repeat_from: Option<String>,
-    occurrence: Option<String>,
-    skip: Option<Vec<String>>,
+    recurrence_rule: Option<String>,
+    recurrence_from: Option<String>,
+    recurrence_id: Option<String>,
+    excluded_recurrence_ids: Option<Vec<String>>,
+    recurrence_dates: Option<Vec<String>>,
     series_id: Option<Uuid>,
+    uid: Option<String>,
     habit_times: Option<i32>,
     habit_period: Option<String>,
     habit_goal: Option<i32>,
     habit_unit: Option<String>,
-    habit_start: Option<String>,
+    starts_on: Option<jiff_sqlx::Date>,
     archived: bool,
     color: Option<String>,
     sections: Option<Vec<String>>,
-    created: Option<String>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    created_at: Timestamp,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     updated_at: Timestamp,
     version: i64,
     extra: Json<Map<String, Value>>,
     tags: Vec<String>,
     body: Option<String>,
+}
+
+/// A date and optional time from their two columns.
+fn when(date: Option<jiff_sqlx::Date>, time: Option<jiff_sqlx::Time>) -> Option<When> {
+    let date = date?.to_jiff();
+    Some(match time {
+        Some(t) => When::Local(date.to_datetime(t.to_jiff())),
+        None => When::Date(date),
+    })
+}
+
+/// The two columns of a date and optional time.
+fn columns(w: Option<When>) -> (Option<jiff_sqlx::Date>, Option<jiff_sqlx::Time>) {
+    match w {
+        None => (None, None),
+        Some(When::Date(d)) => (Some(d.into()), None),
+        Some(When::Local(dt)) => (Some(dt.date().into()), Some(dt.time().into())),
+    }
+}
+
+fn duration(i: Option<PgInterval>) -> Option<Duration> {
+    let i = i?;
+    let micros = i64::from(i.days).checked_mul(86_400_000_000)?.checked_add(i.microseconds)?;
+    let seconds = u64::try_from(micros / 1_000_000).ok()?;
+    Some(Duration { days: u32::try_from(seconds / 86_400).ok()?, seconds: u32::try_from(seconds % 86_400).ok()? })
+}
+
+fn interval(d: Option<Duration>) -> Option<PgInterval> {
+    let d = d?;
+    Some(PgInterval { months: 0, days: i32::try_from(d.days).ok()?, microseconds: i64::from(d.seconds) * 1_000_000 })
+}
+
+fn whens(list: Option<Vec<String>>) -> Vec<When> {
+    list.unwrap_or_default().into_iter().filter_map(|s| s.parse().ok()).collect()
+}
+
+fn texts(list: &[When]) -> Option<Vec<String>> {
+    (!list.is_empty()).then(|| list.iter().map(When::to_string).collect())
 }
 
 #[derive(sqlx::FromRow)]
@@ -769,7 +826,6 @@ fn decode<E: Into<Box<dyn std::error::Error + Send + Sync>>>(e: E) -> sqlx::Erro
 
 impl Row {
     fn into_item(self) -> sqlx::Result<Item> {
-        let when = |s: Option<String>| s.and_then(|s| s.parse::<When>().ok());
         Ok(Item {
             id: self.id,
             kind: self.kind.parse().map_err(|()| decode(format!("bad kind {:?}", self.kind)))?,
@@ -779,31 +835,32 @@ impl Row {
             parent_id: self.parent_id,
             status: self.status.and_then(|s| s.parse().ok()),
             priority: self.priority.and_then(priority_from_rank),
-            due: when(self.due),
-            scheduled: when(self.scheduled),
-            duration: self.duration.and_then(|d| u32::try_from(d).ok()),
-            completed: when(self.completed),
-            start: when(self.start_at),
-            end: when(self.end_at),
-            timezone: self.timezone,
+            start: when(self.start_date, self.start_time),
+            due: when(self.due_date, self.due_time),
+            time_zone: self.time_zone,
+            duration: duration(self.duration),
+            estimated_duration: duration(self.estimated_duration),
+            completed_at: self.completed_at.map(jiff_sqlx::Timestamp::to_jiff),
             location: self.location,
-            repeat: self.repeat,
-            repeat_from: self.repeat_from.and_then(|r| r.parse().ok()),
-            occurrence: when(self.occurrence),
-            skip: self.skip.unwrap_or_default().into_iter().filter_map(|s| s.parse().ok()).collect(),
+            recurrence_rule: self.recurrence_rule,
+            recurrence_from: self.recurrence_from.and_then(|r| r.parse().ok()),
+            recurrence_id: self.recurrence_id.and_then(|r| r.parse().ok()),
+            excluded_recurrence_ids: whens(self.excluded_recurrence_ids),
+            recurrence_dates: whens(self.recurrence_dates),
             series_id: self.series_id,
+            uid: self.uid,
             times: self.habit_times.and_then(|t| u32::try_from(t).ok()),
             period: self.habit_period.and_then(|p| p.parse().ok()),
             goal: self.habit_goal.and_then(|g| u32::try_from(g).ok()),
             unit: self.habit_unit,
-            starts_on: self.habit_start.and_then(|d| d.parse().ok()),
+            starts_on: self.starts_on.map(jiff_sqlx::Date::to_jiff),
             archived: self.archived,
             section: self.section,
             color: self.color,
             sections: self.sections.unwrap_or_default(),
             tags: self.tags,
             extra: self.extra.0,
-            created: when(self.created),
+            created_at: self.created_at,
             updated_at: self.updated_at,
             etag: self.version.to_string(),
             body: self.body,
@@ -814,31 +871,37 @@ impl Row {
 /// Insert `item`, or overwrite the row with its id. Returns the row's new
 /// version.
 async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Result<i64> {
-    let text = |w: Option<When>| w.map(|w| w.to_string());
     let sections = (item.kind == Kind::Project).then(|| item.sections.clone());
     let tag_keys: Vec<String> = item.tags.iter().map(|t| t.to_lowercase()).collect();
+    let (start_date, start_time) = columns(item.start);
+    let (due_date, due_time) = columns(item.due);
     sqlx::query_scalar(
         "INSERT INTO items (id, kind, space_id, project_id, title, section, parent_id, status, priority,
-                            due, scheduled, duration, completed, start_at, end_at, timezone, location, repeat,
-                            color, sections, created, updated_at, version, extra, tags, tag_keys, tags_text, body,
-                            repeat_from, occurrence, skip, series_id, habit_times, habit_period, habit_goal,
-                            habit_unit, habit_start, archived)
+                            start_date, start_time, due_date, due_time, time_zone, duration, estimated_duration,
+                            completed_at, location, recurrence_rule, recurrence_from, recurrence_id,
+                            excluded_recurrence_ids, recurrence_dates, series_id, uid,
+                            habit_times, habit_period, habit_goal, habit_unit, starts_on, archived,
+                            color, sections, created_at, updated_at, version, extra, tags, tag_keys, tags_text, body)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                 $21, $22, 1, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37)
+                 $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, 1, $36, $37, $38, $39,
+                 $40)
          ON CONFLICT (id) DO UPDATE SET
-             kind = excluded.kind, space_id = excluded.space_id,
-             project_id = excluded.project_id, title = excluded.title, section = excluded.section,
-             parent_id = excluded.parent_id, status = excluded.status, priority = excluded.priority,
-             due = excluded.due, scheduled = excluded.scheduled, duration = excluded.duration,
-             completed = excluded.completed, start_at = excluded.start_at, end_at = excluded.end_at,
-             timezone = excluded.timezone, location = excluded.location, repeat = excluded.repeat,
-             color = excluded.color, sections = excluded.sections, created = excluded.created,
-             updated_at = excluded.updated_at, version = items.version + 1, extra = excluded.extra,
-             tags = excluded.tags, tag_keys = excluded.tag_keys, tags_text = excluded.tags_text,
-             body = excluded.body, repeat_from = excluded.repeat_from, occurrence = excluded.occurrence,
-             skip = excluded.skip, series_id = excluded.series_id, habit_times = excluded.habit_times,
-             habit_period = excluded.habit_period, habit_goal = excluded.habit_goal,
-             habit_unit = excluded.habit_unit, habit_start = excluded.habit_start, archived = excluded.archived
+             kind = excluded.kind, space_id = excluded.space_id, project_id = excluded.project_id,
+             title = excluded.title, section = excluded.section, parent_id = excluded.parent_id,
+             status = excluded.status, priority = excluded.priority,
+             start_date = excluded.start_date, start_time = excluded.start_time,
+             due_date = excluded.due_date, due_time = excluded.due_time, time_zone = excluded.time_zone,
+             duration = excluded.duration, estimated_duration = excluded.estimated_duration,
+             completed_at = excluded.completed_at, location = excluded.location,
+             recurrence_rule = excluded.recurrence_rule, recurrence_from = excluded.recurrence_from,
+             recurrence_id = excluded.recurrence_id, excluded_recurrence_ids = excluded.excluded_recurrence_ids,
+             recurrence_dates = excluded.recurrence_dates, series_id = excluded.series_id, uid = excluded.uid,
+             habit_times = excluded.habit_times, habit_period = excluded.habit_period,
+             habit_goal = excluded.habit_goal, habit_unit = excluded.habit_unit, starts_on = excluded.starts_on,
+             archived = excluded.archived, color = excluded.color, sections = excluded.sections,
+             created_at = excluded.created_at, updated_at = excluded.updated_at, version = items.version + 1,
+             extra = excluded.extra, tags = excluded.tags, tag_keys = excluded.tag_keys,
+             tags_text = excluded.tags_text, body = excluded.body
          RETURNING version",
     )
     .bind(item.id)
@@ -850,37 +913,37 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
     .bind(item.parent_id)
     .bind(item.status.map(Status::as_str))
     .bind(item.priority.map(priority_rank))
-    .bind(text(item.due))
-    .bind(text(item.scheduled))
-    .bind(item.duration.and_then(|d| i32::try_from(d).ok()))
-    .bind(text(item.completed))
-    .bind(text(item.start))
-    .bind(text(item.end))
-    .bind(&item.timezone)
+    .bind(start_date)
+    .bind(start_time)
+    .bind(due_date)
+    .bind(due_time)
+    .bind(&item.time_zone)
+    .bind(interval(item.duration))
+    .bind(interval(item.estimated_duration))
+    .bind(item.completed_at.map(jiff_sqlx::Timestamp::from))
     .bind(&item.location)
-    .bind(&item.repeat)
+    .bind(&item.recurrence_rule)
+    .bind(item.recurrence_from.map(RepeatFrom::as_str))
+    .bind(item.recurrence_id.map(|w| w.to_string()))
+    .bind(texts(&item.excluded_recurrence_ids))
+    .bind(texts(&item.recurrence_dates))
+    .bind(item.series_id)
+    .bind(&item.uid)
+    .bind(item.times.and_then(|t| i32::try_from(t).ok()))
+    .bind(item.period.map(Period::as_str))
+    .bind(item.goal.and_then(|g| i32::try_from(g).ok()))
+    .bind(&item.unit)
+    .bind(item.starts_on.map(jiff_sqlx::Date::from))
+    .bind(item.archived)
     .bind(&item.color)
     .bind(sections)
-    .bind(text(item.created))
+    .bind(jiff_sqlx::Timestamp::from(item.created_at))
     .bind(jiff_sqlx::Timestamp::from(item.updated_at))
     .bind(Json(&item.extra))
     .bind(&item.tags)
     .bind(tag_keys)
     .bind(item.tags.join(" "))
     .bind(item.body.as_deref().unwrap_or(""))
-    .bind(item.repeat_from.map(RepeatFrom::as_str))
-    .bind(text(item.occurrence))
-    .bind(
-        (item.kind == Kind::Event && !item.skip.is_empty())
-            .then(|| item.skip.iter().map(When::to_string).collect::<Vec<_>>()),
-    )
-    .bind(item.series_id)
-    .bind(item.times.and_then(|t| i32::try_from(t).ok()))
-    .bind(item.period.map(Period::as_str))
-    .bind(item.goal.and_then(|g| i32::try_from(g).ok()))
-    .bind(&item.unit)
-    .bind(item.starts_on.map(|d| d.to_string()))
-    .bind(item.archived)
     .fetch_one(&mut **tx)
     .await
 }

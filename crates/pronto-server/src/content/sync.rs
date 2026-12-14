@@ -138,7 +138,7 @@ impl Content {
             }
             (Op::Create, None) => {
                 let space = m.space.filter(|s| spaces.contains(s)).ok_or(ContentError::NotFound)?;
-                self.create_inner(space, m.kind, m.patch.clone(), Some(m.item_id), at).await?;
+                self.create_inner(space, m.kind, m.patch.clone(), Some(m.item_id), at, Some(user)).await?;
                 Ok(Outcome::status(Status::Applied))
             }
             (Op::Update, None) => Err(ContentError::NotFound),
@@ -205,7 +205,7 @@ impl Content {
             extra: Some(extra),
             ..ItemPatch::default()
         };
-        let copy = self.create_inner(item.space_id, Kind::Note, patch, None, &self.clock.now()).await?;
+        let copy = self.create_inner(item.space_id, Kind::Note, patch, None, &self.clock.now(), None).await?;
         tracing::info!(item = %item.id, copy = %copy.id, "kept conflicting text as a note");
         Ok(copy.id)
     }

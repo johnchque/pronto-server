@@ -63,7 +63,7 @@ pub use crate::error::ErrorBody;
         (name = "account", description = "Your account and devices"),
         (name = "admin", description = "Server administration"),
         (name = "projects", description = "Projects: containers with an overview doc, sections and settings"),
-        (name = "tasks", description = "Tasks. Today and overdue: `status=todo&date_to=<today>`"),
+        (name = "tasks", description = "Tasks. Today and overdue: `status=todo&to=<today>`"),
         (name = "events", description = "Events. A day's agenda: `from=<day>&to=<day>`"),
         (name = "notes", description = "Notes: documents, alone or in a project"),
         (name = "habits", description = "Habits: a schedule, daily check-ins, streaks"),
@@ -128,6 +128,7 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(lists::list_tasks, items::tasks::create))
         .routes(routes!(repeating::occurrences))
         .routes(routes!(checkins::list_for_task))
+        .routes(routes!(checkins::set_for_task, checkins::delete_for_task))
         .routes(routes!(items::tasks::get, items::tasks::update, items::tasks::delete))
         .routes(routes!(lists::list_events, items::events::create))
         .routes(routes!(items::events::get, items::events::update, items::events::delete))
@@ -136,7 +137,7 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(lists::list_habits, items::habits::create))
         .routes(routes!(habits::due))
         .routes(routes!(checkins::list_for_habit))
-        .routes(routes!(habits::set_checkin, habits::delete_checkin))
+        .routes(routes!(checkins::set_for_habit, checkins::delete_for_habit))
         .routes(routes!(habits::stats))
         .routes(routes!(items::habits::get, items::habits::update, items::habits::delete))
         .routes(routes!(search::search))

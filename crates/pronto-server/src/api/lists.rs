@@ -66,13 +66,13 @@ pub enum Include {
     Body,
 }
 
-/// The time zone for dates: `tz` if given, else the user's `timezone`
+/// The time zone for dates: `time_zone` if given, else the user's `time_zone`
 /// setting, else UTC.
 pub(super) async fn user_tz(state: &AppState, auth: &AuthUser, tz: Option<&str>) -> ApiResult<TimeZone> {
     match tz {
         Some(name) => parse_tz(name),
         None => {
-            let setting = state.content.settings(auth.user.id).await?.timezone;
+            let setting = state.content.settings(auth.user.id).await?.time_zone;
             Ok(setting.and_then(|name| TimeZone::get(&name).ok()).unwrap_or(TimeZone::UTC))
         }
     }
@@ -80,7 +80,10 @@ pub(super) async fn user_tz(state: &AppState, auth: &AuthUser, tz: Option<&str>)
 
 fn parse_tz(name: &str) -> ApiResult<TimeZone> {
     TimeZone::get(name).map_err(|_| {
-        ApiError::bad_request("invalid_timezone", format!("Unknown time zone {name:?}; use a name like Europe/Berlin."))
+        ApiError::bad_request(
+            "invalid_time_zone",
+            format!("Unknown time zone {name:?}; use a name like Europe/Berlin."),
+        )
     })
 }
 
@@ -168,7 +171,7 @@ pub async fn list_projects(
 #[derive(Debug, Clone, Copy, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TaskSort {
-    /// By date (`scheduled`, else `due`; undated last), then priority.
+    /// By date (`start`, else `due`; undated last), then priority.
     #[default]
     Date,
     /// Urgent first, then by date.
@@ -191,17 +194,17 @@ pub struct TaskQuery {
     status: Option<Status>,
     priority: Option<Priority>,
     tag: Option<String>,
-    /// Only tasks dated on or after this day. A task's date is `scheduled`,
+    /// Only tasks dated on or after this day. A task's date is `start`,
     /// else `due`; undated tasks are left out when a date bound is set.
     #[param(value_type = Option<String>, format = Date)]
-    date_from: Option<Date>,
+    from: Option<Date>,
     /// Only tasks dated on or before this day. Today and overdue:
-    /// `status=todo&date_to=<today>`.
+    /// `status=todo&to=<today>`.
     #[param(value_type = Option<String>, format = Date)]
-    date_to: Option<Date>,
+    to: Option<Date>,
     /// Time zone for dates and sorting (IANA name); default: your
-    /// `timezone` setting, else UTC.
-    tz: Option<String>,
+    /// `time_zone` setting, else UTC.
+    time_zone: Option<String>,
     sort: Option<TaskSort>,
     include: Option<Include>,
     /// 1–500; default 100.
@@ -223,7 +226,7 @@ pub async fn list_tasks(
     auth: AuthUser,
     Query(q): Query<TaskQuery>,
 ) -> ApiResult<Json<Page<Task>>> {
-    let tz = user_tz(&state, &auth, q.tz.as_deref()).await?;
+    let tz = user_tz(&state, &auth, q.time_zone.as_deref()).await?;
     let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
         spaces,
@@ -234,14 +237,14 @@ pub async fn list_tasks(
         status: q.status,
         priority: q.priority,
         tag: clean_tag(q.tag),
-        date_from: q.date_from,
-        date_to: q.date_to,
+        date_from: q.from,
+        date_to: q.to,
         with_body: q.include == Some(Include::Body),
         ..Filter::default()
     };
     let mut items = state.content.list(&filter).await?;
-    if q.date_from.is_some() || q.date_to.is_some() {
-        items.retain(|t| dates::task_in_range(t, q.date_from, q.date_to, &tz));
+    if q.from.is_some() || q.to.is_some() {
+        items.retain(|t| dates::task_in_range(t, q.from, q.to, &tz));
     }
     match q.sort.unwrap_or_default() {
         TaskSort::Date => dates::sort_tasks_by_date(&mut items, &tz),
@@ -268,8 +271,8 @@ pub struct EventQuery {
     #[param(value_type = Option<String>, format = Date)]
     to: Option<Date>,
     /// Time zone for dates and sorting (IANA name); default: your
-    /// `timezone` setting, else UTC.
-    tz: Option<String>,
+    /// `time_zone` setting, else UTC.
+    time_zone: Option<String>,
     include: Option<Include>,
     /// 1–500; default 100.
     limit: Option<u32>,
@@ -289,7 +292,7 @@ pub async fn list_events(
     auth: AuthUser,
     Query(q): Query<EventQuery>,
 ) -> ApiResult<Json<Page<Event>>> {
-    let tz = user_tz(&state, &auth, q.tz.as_deref()).await?;
+    let tz = user_tz(&state, &auth, q.time_zone.as_deref()).await?;
     let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
     let filter = Filter {
         spaces,

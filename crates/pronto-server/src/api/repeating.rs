@@ -55,9 +55,9 @@ pub async fn occurrences(
         return Err(ApiError::bad_request("invalid_query", "`limit` must be between 1 and 500."));
     }
     let task = super::items::accessible::<Task>(&state, &auth, id, false).await?;
-    let from_completion = task.repeat_from == Some(crate::model::RepeatFrom::Completion);
+    let from_completion = task.recurrence_from == Some(crate::model::RepeatFrom::Completion);
     let occurrences = if from_completion {
-        task.occurrence.into_iter().collect()
+        task.recurrence_id.into_iter().collect()
     } else {
         state.content.task_occurrences(&task, q.to, limit)
     };

@@ -34,29 +34,29 @@ async fn today_is_a_date_bound(pool: PgPool) {
     create(&s, &t, "tasks", json!({ "title": "Late report", "due": "2026-12-01" })).await;
     create(&s, &t, "tasks", json!({ "title": "Next week", "due": "2026-12-12" })).await;
     create(&s, &t, "tasks", json!({ "title": "Undated" })).await;
-    create(&s, &t, "tasks", json!({ "title": "Start report", "scheduled": "2026-12-05", "due": "2026-12-20" })).await;
-    create(&s, &t, "events", json!({ "title": "Dentist", "start": "2026-12-05T10:00" })).await;
-    create(&s, &t, "events", json!({ "title": "Conference", "start": "2026-12-04", "end": "2026-12-06" })).await;
-    create(&s, &t, "events", json!({ "title": "Yesterday", "start": "2026-12-04T10:00" })).await;
+    create(&s, &t, "tasks", json!({ "title": "Start report", "start": "2026-12-05", "due": "2026-12-20" })).await;
+    create(&s, &t, "events", json!({ "title": "Dentist", "start": "2026-12-05T10:00:00" })).await;
+    create(&s, &t, "events", json!({ "title": "Conference", "start": "2026-12-04", "duration": "P3D" })).await;
+    create(&s, &t, "events", json!({ "title": "Yesterday", "start": "2026-12-04T10:00:00" })).await;
 
     // Today + overdue in one request; the client splits them by date.
-    let tasks = s.get("/api/v1/tasks?status=todo&date_to=2026-12-05&tz=Europe/Berlin", &t).await.body;
+    let tasks = s.get("/api/v1/tasks?status=todo&to=2026-12-05&time_zone=Europe/Berlin", &t).await.body;
     assert_eq!(titles(&tasks), ["Late report", "Pay rent", "Start report"]);
 
-    let events = s.get("/api/v1/events?from=2026-12-05&to=2026-12-05&tz=Europe/Berlin", &t).await.body;
+    let events = s.get("/api/v1/events?from=2026-12-05&to=2026-12-05&time_zone=Europe/Berlin", &t).await.body;
     assert_eq!(titles(&events), ["Conference", "Dentist"], "all-day first, multi-day included");
 
-    let bad = s.get("/api/v1/tasks?date_to=2026-12-05&tz=Mars/Olympus", &t).await;
-    assert_eq!(bad.body["error"]["code"], "invalid_timezone");
+    let bad = s.get("/api/v1/tasks?to=2026-12-05&time_zone=Mars/Olympus", &t).await;
+    assert_eq!(bad.body["error"]["code"], "invalid_time_zone");
 }
 
 #[sqlx::test]
 async fn absolute_times_use_the_viewers_zone(pool: PgPool) {
     let (s, t) = setup(pool).await;
     create(&s, &t, "tasks", json!({ "title": "Late night", "due": "2026-12-04T23:30:00Z" })).await;
-    let berlin = s.get("/api/v1/tasks?date_from=2026-12-05&date_to=2026-12-05&tz=Europe/Berlin", &t).await.body;
+    let berlin = s.get("/api/v1/tasks?from=2026-12-05&to=2026-12-05&time_zone=Europe/Berlin", &t).await.body;
     assert_eq!(titles(&berlin), ["Late night"]);
-    let utc = s.get("/api/v1/tasks?date_from=2026-12-05&date_to=2026-12-05", &t).await.body;
+    let utc = s.get("/api/v1/tasks?from=2026-12-05&to=2026-12-05", &t).await.body;
     assert!(titles(&utc).is_empty());
 }
 
@@ -64,9 +64,9 @@ async fn absolute_times_use_the_viewers_zone(pool: PgPool) {
 async fn whats_due_this_week_is_one_request(pool: PgPool) {
     let (s, t) = setup(pool).await;
     create(&s, &t, "tasks", json!({ "title": "Monday", "due": "2026-12-07" })).await;
-    create(&s, &t, "tasks", json!({ "title": "Friday", "due": "2026-12-11T17:00" })).await;
+    create(&s, &t, "tasks", json!({ "title": "Friday", "due": "2026-12-11T17:00:00" })).await;
     create(&s, &t, "tasks", json!({ "title": "Way later", "due": "2027-01-15" })).await;
-    let week = s.get("/api/v1/tasks?status=todo&date_from=2026-12-07&date_to=2026-12-13", &t).await.body;
+    let week = s.get("/api/v1/tasks?status=todo&from=2026-12-07&to=2026-12-13", &t).await.body;
     assert_eq!(titles(&week), ["Monday", "Friday"]);
 }
 

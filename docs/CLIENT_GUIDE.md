@@ -74,106 +74,128 @@ phone out), `POST /me/password` (logs out every other device), and
 
 **Settings** are per person and the same on every device:
 
-- `GET /me/settings` → `{theme, timezone, week_start, updated_at, etag}`.
+- `GET /me/settings` → `{theme, time_zone, week_start, updated_at, etag}`.
   - `theme`: `system` (default; follow the device), `light` or `dark`.
-  - `timezone`: an IANA name (`Europe/Berlin`), or `null` when not set.
+  - `time_zone`: an IANA name (`Europe/Berlin`), or `null` when not set.
   - `week_start`: `monday` (default) or `sunday`: for "times a week"
     habits, and your week views.
-- `PATCH /me/settings` with `{theme?, timezone?, week_start?}`. Absent keeps a setting;
+- `PATCH /me/settings` with `{theme?, time_zone?, week_start?}`. Absent keeps a setting;
   `null` puts it back to the default. `If-Match` works as for items.
-  Unknown zones are `400 invalid_timezone`.
+  Unknown zones are `400 invalid_time_zone`.
 - Offline, change settings locally and send them with your next push (see
   Sync). Other devices get them in their next pull.
-- Apply `theme` to the UI. When `timezone` is `null`, use the device's zone.
+- Apply `theme` to the UI. When `time_zone` is `null`, use the device's zone.
 
 ## 3. The data
 
-Five kinds of item, each with its own endpoints and type:
+Five kinds of item, each with its own endpoints and type. Tasks and events
+follow iCalendar (RFC 5545: `VTODO`, `VEVENT`), with field names from its
+JSON form, JSCalendar (RFC 8984):
 
 | Kind | Endpoints | Own fields |
 |---|---|---|
 | Project | `/projects` | `project_id` (parent project, for nesting), `color` (`#RRGGBB`), `sections` (ordered names) |
-| Task | `/tasks` | `project_id`, `parent_id` (subtasks), `section`, `status` (`todo`/`done`/`cancelled`), `priority` (`low`/`medium`/`high`/`urgent`), `due`, `scheduled`, `duration_minutes`, `completed`, `repeat`, `repeat_from`, `occurrence` |
-| Event | `/events` | `project_id`, `section`, `start` (required), `end`, `timezone`, `location`, `repeat`, `skip`, `series_id`, `occurrence` |
+| Task | `/tasks` | `project_id`, `parent_id` (subtasks), `section`, `status` (`todo`/`done`/`cancelled`), `priority` (`low`/`medium`/`high`/`urgent`), `start`, `due`, `time_zone`, `estimated_duration`, `completed_at`, `recurrence_rule`, `recurrence_from`, `recurrence_id`, `uid` |
+| Event | `/events` | `project_id`, `section`, `start` (required), `duration`, `time_zone`, `location`, `recurrence_rule`, `excluded_recurrence_ids`, `recurrence_dates`, `series_id`, `recurrence_id`, `uid` |
 | Note | `/notes` | `project_id`, `section` |
-| Habit | `/habits` | `project_id`, `section`, `repeat` or `times`+`period`, `goal`, `unit`, `starts_on`, `archived` (see "Habits") |
+| Habit | `/habits` | `project_id`, `section`, `recurrence_rule` or `times`+`period`, `goal`, `unit`, `starts_on`, `archived` (see "Habits") |
 
-Every item also has `id` (UUID), `space_id`,
-`title`, `tags`, `extra` (custom properties, any JSON), `created`,
-`updated_at`, `etag`, and `body` (Markdown; only on single items, in sync,
-or with `include=body`).
+Every item also has `id` (UUID), `space_id`, `title`, `tags`, `extra`
+(custom properties, any JSON), `created_at`, `updated_at`, `etag`, and
+`body` (Markdown; only on single items, in sync, or with `include=body`).
 
-**Dates** (`due`, `scheduled`, `start`, …) are strings in one of three forms.
-Keep the form when you edit:
+### Dates and times
 
-| Form | Example | Meaning |
+One naming rule: **`_at` is an instant in UTC** (`created_at`,
+`completed_at`, `updated_at`: `2026-12-05T08:00:00Z`), **`_on` is a date**
+(`starts_on`), and **no suffix is local** (`start`, `due`): an ISO 8601 date
+or local date-time, read in the item's `time_zone`.
+
+| Value | Example | Meaning |
 |---|---|---|
 | Date | `2026-12-05` | All day |
-| Floating | `2026-12-05T09:00` | 09:00 wherever the user is (most tasks) |
-| Absolute | `2026-12-05T08:00:00Z`, `…+01:00` | An exact instant (shown in local time) |
+| Local date-time | `2026-12-05T09:00:00` | 09:00 in `time_zone`; with no `time_zone`, *floating*: 09:00 wherever the user is (most tasks) |
+| Duration | `PT45M`, `PT1H30M`, `P1D`, `P3D` | ISO 8601, days and time only |
 
-- **A task's date** is `scheduled` if set, else `due`. A task is *overdue*
-  when that date is before today.
-- **An event** covers every day from `start` to `end`, inclusive.
-- **A task's length** is `duration_minutes` (1–10080), optional. With a
-  `scheduled` time, draw the task from `scheduled` to `scheduled +
-  duration`; without a time it's an estimate. When it's `null`, use the app's
-  own default (e.g. 15 minutes) for display, and don't send that default
-  back: `null` means "not set". Tasks have no `end`; moving a task only
-  changes `scheduled`.
+- **`time_zone`** is an IANA name (`Europe/Berlin`), stored in its canonical
+  spelling. Use it for anything tied to a place (a meeting in Berlin);
+  leave it `null` for floating times. Zoned times are shown in the viewer's
+  zone; floating ones as they are.
+- **Writes may send an instant** (`2026-12-05T08:00:00Z`, `…+01:00`) for
+  `start` and `due`: it becomes local time in the item's `time_zone`, or, if
+  it has none, in your `time_zone` setting (else UTC), which the item then
+  takes, so the moment stays right. Responses always show local time.
+- **A task's date** is `start` if set (when you plan to do it), else `due`
+  (the deadline). A task is *overdue* when that date is before today.
+- **An event** lasts from `start` for `duration`; the end is exclusive, as in
+  iCalendar (`start: 2026-12-03`, `duration: P3D` is the 3rd, 4th and 5th).
+  Without a duration an all-day event lasts a day (`P1D`) and a timed one is
+  a moment (`PT0S`); responses always include it. An event covers every
+  day it touches.
+- **A task's length** is `estimated_duration` (PT1M–P7D), optional. With a
+  `start` time, draw the task from `start` to `start + estimated_duration`;
+  without a time it's an estimate. When it's `null`, use the app's own
+  default (e.g. 15 minutes) for display, and don't send that default back:
+  `null` means "not set".
+- **`uid`** is the iCalendar `UID`: the `id` as text, unless the item came
+  from another calendar (set it on create; it can't change).
 
 **Rules the server enforces** (respond to the error codes):
 - `title` is required and at most 500 characters.
 - Events need a `start`.
-- `duration_minutes` is 1–10080 (`invalid_duration`).
-- `repeat` is an iCalendar RRULE like `FREQ=WEEKLY;BYDAY=MO`
-  (`invalid_repeat` otherwise; see "Repeating tasks and events"). The server
-  stores it in canonical form (with `UNTIL` in the form the start needs), so
-  read it back after writing.
-- A repeating task needs `scheduled` or `due` (`repeat_needs_date`).
+- Durations: `estimated_duration` PT1M–P7D, `duration` up to P366D
+  (`invalid_duration`); unknown zones are `invalid_time_zone`.
+- `recurrence_rule` is an iCalendar RRULE like `FREQ=WEEKLY;BYDAY=MO`
+  (`invalid_recurrence_rule` otherwise; see "Repeating tasks and events").
+  The server stores it in canonical form (with `UNTIL` in the form the start
+  needs), so read it back after writing.
+- A repeating task needs `start` or `due` (`recurrence_needs_date`).
 - Subtasks' parents must be tasks, and cycles are rejected (`parent_cycle`,
   `project_cycle`).
 - Unknown fields are rejected (`invalid_body`), so a typo never passes
   silently.
 
-**Completing a task:** set `status: "done"`. The server stamps `completed`;
-setting `todo` clears it. A repeating task works differently; see below.
+**Completing a task:** set `status: "done"`. The server stamps
+`completed_at`; setting `todo` clears it. A repeating task works
+differently; see below.
 
 ### Repeating tasks and events
 
-`repeat` is an iCalendar RRULE (RFC 5545), the same as Apple and Google
-Calendar use. Supported: `FREQ` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`),
-`INTERVAL`, `COUNT` or `UNTIL`, `BYDAY` (`MO`, `1MO`, `-1FR`), `BYMONTHDAY`
-(`15`, `-1`), `BYMONTH`, `BYSETPOS` (`-1`: the last of the matching days),
-`WKST`. Anything else gets `invalid_repeat`.
-The rule runs in the form of the item's date: a date repeats as dates, a
-floating time at that time of day, an absolute time in the event's
-`timezone` (so 09:00 stays 09:00 across daylight saving time).
+`recurrence_rule` is an iCalendar RRULE (RFC 5545), the same as Apple and
+Google Calendar use. Supported: `FREQ` (`DAILY`, `WEEKLY`, `MONTHLY`,
+`YEARLY`), `INTERVAL`, `COUNT` or `UNTIL`, `BYDAY` (`MO`, `1MO`, `-1FR`),
+`BYMONTHDAY` (`15`, `-1`), `BYMONTH`, `BYSETPOS` (`-1`: the last of the
+matching days), `WKST`. Anything else gets `invalid_recurrence_rule`. Rules
+run in local time: a date repeats as dates, a time at that wall-clock time
+(09:00 stays 09:00 across daylight saving time).
 
 **A repeating task is one task that moves on.**
-- `occurrence` is the rule date the open task stands for. The server sets
-  it (from `scheduled`, else `due`) and re-anchors it when `repeat` changes.
-- Moving `scheduled`/`due` moves only this occurrence: completing it goes
-  to the next date of the rule, not a week after the moved date.
+- `recurrence_id` is the rule date the open task stands for. The server sets
+  it (from `start`, else `due`) and re-anchors it when `recurrence_rule`
+  changes.
+- Moving `start`/`due` moves only this occurrence: completing it goes to the
+  next date of the rule, not a week after the moved date.
 - Completing it (`status: "done"`) or skipping it (`status: "cancelled"`)
   records a **check-in** for that day and moves the task to the next
-  occurrence: it comes back as `status: "todo"`, `completed: null`, with a
-  new `scheduled` (or `due`), and `due` shifted by the same number of days.
+  occurrence: it comes back as `status: "todo"`, `completed_at: null`, with
+  a new `start` (or `due`), and `due` shifted by the same number of days.
   When the rule has ended (`COUNT`, `UNTIL`), the task stays completed.
-- `repeat_from`: `schedule` (default) follows the rule; `completion` counts
-  from the day it was done, in your `timezone` setting (e.g.
-  `FREQ=DAILY;INTERVAL=3`: three days after you last watered the plants).
-- **Send `occurrence` with the status**, especially from sync:
-  `{"status": "done", "occurrence": "2027-01-04"}`. Two devices completing
-  the same occurrence then move the task on once, not twice. An
-  `occurrence` before the current one records that day without moving the
-  task (a late tick). `occurrence` without `status` gets
-  `occurrence_needs_status`.
+- `recurrence_from`: `schedule` (default) follows the rule; `completion`
+  counts from the day it was done (e.g. `FREQ=DAILY;INTERVAL=3`: three days
+  after you last watered the plants).
+- **Send `recurrence_id` with the status**, especially from sync:
+  `{"status": "done", "recurrence_id": "2027-01-04"}`. Two devices
+  completing the same occurrence then move the task on once, not twice. A
+  `recurrence_id` before the current one records that day without moving the
+  task (a late tick). `recurrence_id` without `status` gets
+  `recurrence_id_needs_status`.
 - After completing, show the task the server returns (or the next pull).
   Offline, you may move it on locally; the pull corrects it.
-- `GET /tasks/{id}/checkins?from&to`: the history, `[{id, item_id, day,
-  state: done|skipped, by_user, at, …}]`, oldest first. A check-in's `id` is
-  derived from the task and day, so it's the same on every device.
+- History: `GET /tasks/{id}/checkins?from&to` → `[{id, item_id, day, state:
+  done|skipped, by_user, recorded_at, …}]`, oldest first. Correct it with
+  `PUT`/`DELETE /tasks/{id}/checkins/{day}` (doesn't move the task). A
+  check-in's `id` is derived from the task and day, so it's the same on
+  every device.
 - `GET /tasks/{id}/occurrences?to=<day>&limit=`: the next dates (the current
   one first), e.g. to draw an "Upcoming" view. A task counted from
   completion has only its current one.
@@ -181,27 +203,21 @@ floating time at that time of day, an absolute time in the event's
 **A repeating event is a series.**
 - In lists with `from`/`to`, the server **expands** it: one entry per
   occurrence in the range, all with the series' `id`, each with its own
-  `start`/`end` and `occurrence` (its original start). Without a range, and
-  in sync, you get the series as stored: expand it locally for your
-  calendar the same way.
-- `skip`: original starts of occurrences that don't happen (iCal `EXDATE`).
-  Sending it replaces the list.
+  `start` and `recurrence_id` (its original start), and the series'
+  `duration`. Without a range, and in sync, you get the series as stored:
+  expand it locally for your calendar the same way.
+- `excluded_recurrence_ids`: original starts of occurrences that don't
+  happen (iCal `EXDATE`). `recurrence_dates`: extra one-off occurrences
+  (iCal `RDATE`). Sending either replaces the list.
 - To change one occurrence, create an **override**: `POST /events` with
-  `series_id` (the series) and `occurrence` (the original start it
+  `series_id` (the series) and `recurrence_id` (the original start it
   replaces) plus the event's fields (`start`, `title`, …). Lists show the
   override instead of that occurrence. It's a normal event you can edit or
   delete (deleting brings the original back), but its `series_id` and
-  `occurrence` can't change (`invalid_override`). Deleting the series
+  `recurrence_id` can't change (`invalid_override`). Deleting the series
   deletes its overrides.
 - To change "this and following", end the series (`UNTIL`) and create a new
   one.
-
-**Deleting** is final on the server: the item is gone, and devices learn
-about it from `deleted` in their next pull. Deleting a project deletes
-everything in it (nested projects included); deleting a task deletes its
-subtasks. If your app offers undo or a trash, keep the item locally (e.g.
-move its file to `.trash/`) and re-create it on undo with a new id: a
-deleted id is never accepted again.
 
 ### Habits
 
@@ -209,11 +225,11 @@ A habit is something to do regularly ("Drink water", "Run"), tracked day by
 day with **check-ins**. The server owns the rules (what's due, streaks), so
 every app shows the same numbers; draw them however you like.
 
-- **Schedule**, exactly one: `repeat`, an RRULE for "on certain days"
+- **Schedule**, exactly one: `recurrence_rule`, an RRULE for "on certain days"
   (`FREQ=WEEKLY;BYDAY=MO,WE,FR`), or `times` + `period` for "3 a week" or
   "10 a month", on any days. A new habit without one is daily. To switch,
   clear the other in the same change: `{"times": 3, "period": "week",
-  "repeat": null}`. Errors: `invalid_habit`, `invalid_repeat`.
+  "recurrence_rule": null}`. Errors: `invalid_habit`, `invalid_recurrence_rule`.
 - **Goal** (optional): `goal` per day with a `unit` ("8 glasses"). A day is
   done when its check-in reaches the goal; a smaller `amount` is *partial*.
   `done` without an amount counts as done.
@@ -231,19 +247,20 @@ every app shows the same numbers; draw them however you like.
   - `GET /habits/{id}/checkins?from&to` for a calendar.
   - In a shared space, there's one check-in per day, whoever did it
     (`by_user`).
-- **Today:** `GET /habits/due?tz=<zone>` (or `day=`) → `{day, items: [{habit,
+- **Today:** `GET /habits/due?time_zone=<zone>` (or `day=`) → `{day, items: [{habit,
   checkin, progress}]}`: the habits due that day, with that day's check-in
   (a habit done today still shows, ticked). `progress` is `{done, target}`
   for "times per period" habits: the target drops with skipped days.
-- **Stats:** `GET /habits/{id}/stats?tz=&from=&to=` → `current_streak`,
+- **Stats:** `GET /habits/{id}/stats?time_zone=&from=&to=` → `current_streak`,
   `longest_streak`, `streak_unit` (`day`, or `week`/`month` for "times per
   period"), and for the range `done`, `partial`, `skipped`, `missed`,
   `rate` (done ÷ (done + missed), `null` if nothing was due). Today (the
   current period) doesn't break a streak until it's over.
 - **Offline:** push check-ins as mutations with `kind: "checkin"`, `op:
   "update"` (set) or `"delete"`, `item_id` = the check-in id (UUIDv5 of
-  `"{habit_id}/{day}"` in namespace `1c4e7b2a-9f30-4d61-8a5e-0b7c2d94e613`),
-  and `fields` = `{habit_id, day, state, amount?, note?}` (`CheckinFields`).
+  `"{item_id}/{day}"` in namespace `1c4e7b2a-9f30-4d61-8a5e-0b7c2d94e613`),
+  and `fields` = `{item_id, day, state, amount?, note?}` (`CheckinFields`). The
+  same works for a repeating task's check-ins.
   The latest edit of a day wins, like an item field. Compute streaks
   locally with the rules above while offline, and trust the server's once
   online.
@@ -302,9 +319,8 @@ its own (`400 move_with_parent`) unless the same change sets `project_id` or
 | `parent_id` | tasks | an id, or `none` (top-level tasks) |
 | `status`, `priority` | tasks | |
 | `tag` | all | case-insensitive, `#` optional |
-| `date_from`, `date_to` | tasks | by the task's date; undated tasks excluded |
-| `from`, `to` | events | events covering any day in the range; repeating events once per occurrence |
-| `tz` | tasks, events | IANA zone (`Europe/Berlin`). Without it: your `timezone` setting, else UTC. **Send the zone your screens use**, so a traveller's phone and the server agree |
+| `from`, `to` | tasks, events | inclusive days. Tasks: by the task's date (undated ones excluded). Events: those covering any day in the range; repeating events once per occurrence |
+| `time_zone` | tasks, events | IANA zone (`Europe/Berlin`). Without it: your `time_zone` setting, else UTC. **Send the zone your screens use**, so a traveller's phone and the server agree |
 | `sort` | tasks: `date` (default), `priority`, `created`, `title`; notes: `title`, `updated` | |
 | `include=body` | all | add Markdown bodies |
 
@@ -313,8 +329,8 @@ its own (`400 move_with_parent`) unless the same change sets `project_id` or
 | Screen | Requests |
 |---|---|
 | Inbox | `GET /tasks?status=todo&project_id=none` |
-| Today | `GET /tasks?status=todo&date_to=<today>&tz=<zone>`: split into overdue (date < today) and today; plus `GET /events?from=<today>&to=<today>&tz=<zone>` |
-| Upcoming (2 weeks) | tasks `status=todo&date_to=<today+13>`, events `from=<today>&to=<today+13>`, grouped by day |
+| Today | `GET /tasks?status=todo&to=<today>&time_zone=<zone>`: split into overdue (date < today) and today; plus `GET /events?from=<today>&to=<today>&time_zone=<zone>` |
+| Upcoming (2 weeks) | tasks `status=todo&to=<today+13>`, events `from=<today>&to=<today+13>`, grouped by day |
 | Project page | `GET /projects/{id}` (overview in `body`), then tasks/events/notes/projects with `project_id={id}`; group by `section` in the order of `project.sections` (unlisted sections after, unsectioned first) |
 | Search | `GET /search?q=…` → `[{item, snippet}]`, where `item` has a `kind` field to pick the type and `snippet` marks matches with `<mark>…</mark>` |
 
@@ -361,7 +377,7 @@ Three endpoints:
 - **sync state:** `cursor`, the next mutation id (starts at 1, per device,
   never reused), your HLC state (`last_ms`, `counter`), and `seen` (the
   server `clock` from the last pull).
-- **settings:** the last known `theme`, `timezone` and `week_start`, plus any local change
+- **settings:** the last known `theme`, `time_zone` and `week_start`, plus any local change
   not pushed yet (with the HLC time it was made).
 
 ### Making an edit
@@ -495,15 +511,40 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 Newest first. Server work that changes anything above must add an entry.
 
-- **M14 (standards alignment), in progress:**
-  - `repeat` accepts `BYSETPOS` (e.g. the last weekday of the month:
-    `FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`).
-  - `UNTIL` is stored in the form RFC 5545 requires for the item's start: a
-    date for all-day items, UTC (`…Z`) in a time zone, local time when
-    floating. The moment it stands for doesn't change (a date means
-    "through that day"). Read `repeat` back after writing.
-  - Coming in the same milestone, all at once: the new time model and field
-    names (see docs/plans/m14-standards.md).
+- **M14 (standards alignment), breaking.** Dates and recurrence follow
+  iCalendar, with JSCalendar's names (see "Dates and times"). Update every
+  model at once:
+  - **Times are local.** `start`/`due` are a date or a local date-time
+    (always with seconds: `2026-12-05T09:00:00`), read in the item's new
+    `time_zone`; no offsets in responses. Writes may still send an instant
+    (`…Z`), which becomes local time in `time_zone` (or your setting).
+    Existing items were converted; ones that had offsets got a `time_zone`.
+  - **Renamed fields:** tasks `scheduled` → `start`, `duration_minutes`
+    (number) → `estimated_duration` (ISO 8601, `PT45M`), `completed` →
+    `completed_at`; events `timezone` → `time_zone`, `end` → `duration`
+    (ISO 8601; the end is now `start + duration`, exclusive); all kinds
+    `created` → `created_at` (UTC instant); `repeat` → `recurrence_rule`,
+    `repeat_from` → `recurrence_from`, `occurrence` → `recurrence_id`,
+    `skip` → `excluded_recurrence_ids`; check-ins `at` → `recorded_at`.
+  - **New fields:** tasks and events have `uid` (iCalendar UID); tasks
+    have `time_zone`; events have `recurrence_dates` (iCal RDATE).
+  - **Settings:** `timezone` → `time_zone`; error `invalid_timezone` →
+    `invalid_time_zone`.
+  - **Query parameters:** `tz` → `time_zone`; tasks' `date_from`/`date_to`
+    → `from`/`to`.
+  - **Error codes:** `invalid_repeat` → `invalid_recurrence_rule`,
+    `repeat_needs_date` → `recurrence_needs_date`, `occurrence_needs_status`
+    → `recurrence_id_needs_status`; new `invalid_uid`.
+  - **Check-ins:** a repeating task's history can be corrected with
+    `PUT`/`DELETE /tasks/{id}/checkins/{day}`; sync check-in mutations take
+    `fields.item_id` (was `habit_id`) and work for tasks too.
+  - `recurrence_rule` accepts `BYSETPOS` (e.g. the last weekday of the
+    month: `FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`). `UNTIL` is
+    stored in the form RFC 5545 requires for the start: a date for all-day
+    items, UTC (`…Z`) in a time zone, local when floating.
+  - Sync clocks were renamed with the fields, so pending edits merge as
+    before once the app sends the new names. A full sync after updating is
+    simplest.
 
 - **M13 (habits):**
   - A fifth kind, `habit`, at `/habits` (and in search, sync and `AnyItem`

@@ -40,17 +40,17 @@ async fn habits_are_items_with_a_schedule(pool: PgPool) {
     let s = TestServer::start(pool, SignupMode::Open).await;
     let t = s.signup("john").await;
     let water = create(&s, &t, json!({ "title": "Drink water", "goal": 8, "unit": "glasses" })).await;
-    assert_eq!(water["repeat"], "FREQ=DAILY", "daily by default");
+    assert_eq!(water["recurrence_rule"], "FREQ=DAILY", "daily by default");
     assert_eq!((water["times"].clone(), water["archived"].clone()), (Value::Null, json!(false)));
     assert!(water["starts_on"].is_string());
     let gym = create(&s, &t, json!({ "title": "Gym", "times": 3, "period": "week", "starts_on": "2026-11-30" })).await;
-    assert_eq!((gym["repeat"].clone(), gym["times"].clone()), (Value::Null, json!(3)));
+    assert_eq!((gym["recurrence_rule"].clone(), gym["times"].clone()), (Value::Null, json!(3)));
 
     for (body, code) in [
         (json!({ "title": "x", "times": 3 }), "invalid_habit"),
         (json!({ "title": "x", "times": 9, "period": "week" }), "invalid_habit"),
-        (json!({ "title": "x", "repeat": "FREQ=DAILY", "times": 2, "period": "week" }), "invalid_habit"),
-        (json!({ "title": "x", "repeat": "often" }), "invalid_repeat"),
+        (json!({ "title": "x", "recurrence_rule": "FREQ=DAILY", "times": 2, "period": "week" }), "invalid_habit"),
+        (json!({ "title": "x", "recurrence_rule": "often" }), "invalid_recurrence_rule"),
         (json!({ "title": "x", "due": "2026-12-01" }), "invalid_body"),
     ] {
         let res = s.post("/api/v1/habits", Some(&t), body.clone()).await;
@@ -58,9 +58,11 @@ async fn habits_are_items_with_a_schedule(pool: PgPool) {
     }
     // Switching schedules: clear the other one in the same change.
     let url = format!("/api/v1/habits/{}", gym["id"].as_str().unwrap());
-    let res = s.patch(&url, &t, json!({ "repeat": "FREQ=WEEKLY;BYDAY=MO,WE,FR" })).await;
+    let res = s.patch(&url, &t, json!({ "recurrence_rule": "FREQ=WEEKLY;BYDAY=MO,WE,FR" })).await;
     assert_eq!(res.body["error"]["code"], "invalid_habit");
-    let res = s.patch(&url, &t, json!({ "repeat": "FREQ=WEEKLY;BYDAY=MO,WE,FR", "times": null, "period": null })).await;
+    let res = s
+        .patch(&url, &t, json!({ "recurrence_rule": "FREQ=WEEKLY;BYDAY=MO,WE,FR", "times": null, "period": null }))
+        .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
     // A habit field on a task is rejected; habits show in search and lists.
     let res = s.post("/api/v1/tasks", Some(&t), json!({ "title": "x", "goal": 3 })).await;
@@ -96,7 +98,7 @@ async fn check_ins_streaks_and_the_due_list(pool: PgPool) {
         (json!(8), Some(checkin_id(id, &ago(2)).as_str()))
     );
 
-    let stats = s.get(&format!("/api/v1/habits/{id}/stats?tz=UTC"), &t).await.body;
+    let stats = s.get(&format!("/api/v1/habits/{id}/stats?time_zone=UTC"), &t).await.body;
     assert_eq!(stats["current_streak"], 4, "skipped days don't break it, today waits: {stats}");
     assert_eq!(
         (stats["done"].clone(), stats["skipped"].clone(), stats["missed"].clone()),
@@ -105,11 +107,11 @@ async fn check_ins_streaks_and_the_due_list(pool: PgPool) {
     assert_eq!(stats["streak_unit"], "day");
 
     // Today's list shows it, without a check-in yet; then with one.
-    let due = s.get("/api/v1/habits/due?tz=UTC", &t).await.body;
+    let due = s.get("/api/v1/habits/due?time_zone=UTC", &t).await.body;
     assert_eq!(due["day"], today().to_string());
     assert_eq!((due["items"][0]["habit"]["id"].as_str(), due["items"][0]["checkin"].clone()), (Some(id), Value::Null));
     check_in(&s, &t, &water, &today().to_string(), json!({ "state": "done", "amount": 8 })).await;
-    let due = s.get("/api/v1/habits/due?tz=UTC", &t).await.body;
+    let due = s.get("/api/v1/habits/due?time_zone=UTC", &t).await.body;
     assert_eq!(due["items"][0]["checkin"]["state"], "done");
 
     let history = s.get(&format!("/api/v1/habits/{id}/checkins?from={}", ago(3)), &t).await.body;
@@ -169,7 +171,7 @@ async fn check_ins_sync_and_respect_roles(pool: PgPool) {
         .post(
             "/api/v1/sync",
             Some(&ana),
-            push("update", &at, Some(json!({ "habit_id": habit, "day": day, "state": "done" }))),
+            push("update", &at, Some(json!({ "item_id": habit, "day": day, "state": "done" }))),
         )
         .await;
     assert_eq!(res.body["results"][0]["status"], "applied", "{}", res.body);
@@ -183,7 +185,7 @@ async fn check_ins_sync_and_respect_roles(pool: PgPool) {
         .post(
             "/api/v1/sync",
             Some(&john),
-            push("update", &old, Some(json!({ "habit_id": habit, "day": day, "state": "skipped" }))),
+            push("update", &old, Some(json!({ "item_id": habit, "day": day, "state": "skipped" }))),
         )
         .await;
     assert_eq!(res.body["results"][0]["status"], "superseded");
@@ -193,7 +195,7 @@ async fn check_ins_sync_and_respect_roles(pool: PgPool) {
             "/api/v1/sync",
             Some(&ana),
             json!({ "mutations": [{ "id": 5, "op": "update", "kind": "checkin", "item_id": Uuid::now_v7(), "at": at,
-                    "fields": { "habit_id": habit, "day": day, "state": "done" } }] }),
+                    "fields": { "item_id": habit, "day": day, "state": "done" } }] }),
         )
         .await;
     assert_eq!(res.body["results"][0]["error"]["code"], "invalid_mutation");
