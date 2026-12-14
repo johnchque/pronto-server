@@ -71,7 +71,7 @@ cover "share some projects with my partner" with one simple rule.
 
 ## Content model
 
-Four kinds of item, each with its own API type:
+Five kinds of item, each with its own API type:
 
 - **project**: a container with its own metadata (color, sections) and an
   overview document in its body. Projects nest (`project_id`).
@@ -79,6 +79,9 @@ Four kinds of item, each with its own API type:
   repeat, subtasks).
 - **event**: something that happens at a time (start, end, location).
 - **note**: a document: meeting notes, references, anything to keep.
+- **habit**: something to do regularly (a schedule, an optional goal),
+  tracked with daily check-ins; the server computes what's due and the
+  streaks.
 
 Every item has a title, tags, a Markdown body, and `extra`: properties
 Pronto doesn't interpret (e.g. extra frontmatter from a device's files),
@@ -156,7 +159,7 @@ so every client agrees, but it never shapes screens: Today, Upcoming or a
 project page are built by each app from plain lists. With offline sync (M5)
 the apps run the same queries on their local copy.
 
-In storage all four kinds are one `items` table (single-table inheritance,
+In storage all five kinds are one `items` table (single-table inheritance,
 with `CHECK` constraints and partial indexes per kind), because they share
 most fields and are queried together (search, project contents, the sync
 log). The API and the storage are shaped independently.
@@ -241,7 +244,7 @@ Each milestone ends with something usable and tested.
 |---|-----------|-----------|
 | M7 | ✅ Sharing: shared spaces, members by username with roles (owner, editor, contributor), moving projects between spaces | Your partner edits a shared project |
 | M8 | ✅ Recurring tasks and events: `RRULE` as RFC 5545 defines it (the subset Pronto uses, on jiff), one server rule for the next date and for what completing a recurring task does, and **single occurrences**: change or delete only one (stored like iCal's `EXDATE` and `RECURRENCE-ID`), or "this and following". Lists expand occurrences within their date range. Calendar compatibility depends on this: see [plans/m8.6-calendars.md](plans/m8.6-calendars.md) | A weekly task comes back for next week when completed; one meeting of a weekly series can be moved or skipped |
-| M8.5 | Habits: a `habit` kind with a schedule and optional goal, daily check-ins (synced), streaks and stats as server rules. Plan: [plans/m8.5-habits.md](plans/m8.5-habits.md) | Check in on the phone, see the streak on the Mac |
+| M8.5 | ✅ Habits: a `habit` kind with a schedule and optional goal, daily check-ins (synced), streaks and stats as server rules. Plan: [plans/m8.5-habits.md](plans/m8.5-habits.md) | Check in on the phone, see the streak on the Mac |
 | M8.6 | Calendars: a private feed for Apple and Google Calendar (read-only, `webcal://`), and importing other calendars into Pronto by their iCal address. Plan: [plans/m8.6-calendars.md](plans/m8.6-calendars.md) | Pronto items show in Apple and Google Calendar; your Google events show in Pronto |
 | M9 | Reminders: stored on items (e.g. "15 minutes before"); each app schedules its own local notifications. No server push for now | A reminder set on the phone rings on the Mac too |
 | M10 | Attachments. Needs a storage decision first: Postgres (simple, small files) or EU object storage (photos, PDFs) | A photo on a task syncs to every device |

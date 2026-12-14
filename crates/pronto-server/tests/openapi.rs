@@ -58,7 +58,7 @@ fn every_operation_is_documented_for_clients() {
     }
     let unique: std::collections::BTreeSet<_> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len(), "duplicate operationIds");
-    assert_eq!(ids.len(), 45);
+    assert_eq!(ids.len(), 55);
 }
 
 #[test]

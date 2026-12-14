@@ -4,6 +4,7 @@
 
 pub mod document;
 pub mod fs;
+pub mod log;
 pub mod scan;
 pub mod title;
 

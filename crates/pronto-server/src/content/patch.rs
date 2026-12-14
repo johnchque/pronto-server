@@ -8,7 +8,9 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::model::recurrence::Rule;
-use crate::model::{Kind, Priority, RepeatFrom, Status, When};
+use jiff::civil::Date;
+
+use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
 use crate::vault::KNOWN_PROPERTIES;
 
 use super::{ContentError, Item};
@@ -61,6 +63,20 @@ pub struct ItemPatch {
     pub occurrence: Option<When>,
     /// Events, on create: the series this event overrides one occurrence of.
     pub series_id: Option<Uuid>,
+    /// Habits: "`times` per `period`" (instead of `repeat`).
+    #[serde(default, deserialize_with = "nullable")]
+    pub times: Nullable<u32>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub period: Nullable<Period>,
+    /// Habits: an amount per day, and its unit.
+    #[serde(default, deserialize_with = "nullable")]
+    pub goal: Nullable<u32>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub unit: Nullable<String>,
+    /// Habits: the first day it counts (default: today).
+    pub starts_on: Option<Date>,
+    /// Habits: paused or finished.
+    pub archived: Option<bool>,
     #[serde(default, deserialize_with = "nullable")]
     pub section: Nullable<String>,
     #[serde(default, deserialize_with = "nullable")]
@@ -93,6 +109,12 @@ pub const FIELDS: &[&str] = &[
     "repeat",
     "repeat_from",
     "skip",
+    "times",
+    "period",
+    "goal",
+    "unit",
+    "starts_on",
+    "archived",
     "color",
     "sections",
     "tags",
@@ -123,6 +145,12 @@ impl ItemPatch {
             ("repeat", self.repeat.is_some()),
             ("repeat_from", self.repeat_from.is_some()),
             ("skip", self.skip.is_some()),
+            ("times", self.times.is_some()),
+            ("period", self.period.is_some()),
+            ("goal", self.goal.is_some()),
+            ("unit", self.unit.is_some()),
+            ("starts_on", self.starts_on.is_some()),
+            ("archived", self.archived.is_some()),
             ("color", self.color.is_some()),
             ("sections", self.sections.is_some()),
             ("tags", self.tags.is_some()),
@@ -153,6 +181,12 @@ impl ItemPatch {
             "repeat" => self.repeat = None,
             "repeat_from" => self.repeat_from = None,
             "skip" => self.skip = None,
+            "times" => self.times = None,
+            "period" => self.period = None,
+            "goal" => self.goal = None,
+            "unit" => self.unit = None,
+            "starts_on" => self.starts_on = None,
+            "archived" => self.archived = None,
             "color" => self.color = None,
             "sections" => self.sections = None,
             "tags" => self.tags = None,
@@ -189,7 +223,7 @@ pub fn clean_title(raw: &str) -> Result<String, ContentError> {
 /// Apply every field of `p` except `title`, `space_id` and `project_id`, which
 /// the caller checks and sets (they depend on other items).
 pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
-    use Kind::{Event, Note, Project, Task};
+    use Kind::{Event, Habit, Note, Project, Task};
     let kind = doc.kind;
 
     if let Some(v) = &p.status {
@@ -240,7 +274,7 @@ pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
         doc.location = clean_text(v);
     }
     if let Some(v) = &p.repeat {
-        check_kind(kind, "repeat", &[Task, Event])?;
+        check_kind(kind, "repeat", &[Task, Event, Habit])?;
         // Stored in canonical form, so it reads the same in every calendar.
         doc.repeat = match clean_text(v) {
             None => None,
@@ -267,8 +301,38 @@ pub fn apply(doc: &mut Item, p: &ItemPatch) -> Result<(), ContentError> {
         skip.dedup();
         doc.skip = skip;
     }
+    if let Some(v) = &p.times {
+        check_kind(kind, "times", &[Habit])?;
+        if v.is_some_and(|t| !(1..=31).contains(&t)) {
+            return Err(ContentError::invalid("invalid_habit", "`times` must be between 1 and 31."));
+        }
+        doc.times = *v;
+    }
+    if let Some(v) = &p.period {
+        check_kind(kind, "period", &[Habit])?;
+        doc.period = *v;
+    }
+    if let Some(v) = &p.goal {
+        check_kind(kind, "goal", &[Habit])?;
+        if v.is_some_and(|g| !(1..=1_000_000).contains(&g)) {
+            return Err(ContentError::invalid("invalid_habit", "`goal` must be between 1 and 1000000."));
+        }
+        doc.goal = *v;
+    }
+    if let Some(v) = &p.unit {
+        check_kind(kind, "unit", &[Habit])?;
+        doc.unit = clean_text(v);
+    }
+    if let Some(v) = p.starts_on {
+        check_kind(kind, "starts_on", &[Habit])?;
+        doc.starts_on = Some(v);
+    }
+    if let Some(v) = p.archived {
+        check_kind(kind, "archived", &[Habit])?;
+        doc.archived = v;
+    }
     if let Some(v) = &p.section {
-        check_kind(kind, "section", &[Task, Event, Note])?;
+        check_kind(kind, "section", &[Task, Event, Note, Habit])?;
         doc.section = clean_text(v);
     }
     if let Some(v) = &p.color {
@@ -353,7 +417,7 @@ mod tests {
         let all = patch(serde_json::json!({
             "title": "t", "body": "b", "space_id": "0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d", "project_id": null, "parent_id": null, "section": "s", "status": "done",
             "priority": "low", "due": null, "scheduled": null, "duration_minutes": null, "completed": null, "start": null, "end": null,
-            "timezone": null, "location": null, "repeat": null, "repeat_from": null, "skip": [], "color": null, "sections": [], "tags": [], "extra": {}
+            "timezone": null, "location": null, "repeat": null, "repeat_from": null, "skip": [], "times": null, "period": null, "goal": null, "unit": null, "starts_on": "2026-12-14", "archived": false, "color": null, "sections": [], "tags": [], "extra": {}
         }));
         assert_eq!(all.fields(), FIELDS);
         let mut emptied = all.clone();

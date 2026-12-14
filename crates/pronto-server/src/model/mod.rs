@@ -19,6 +19,8 @@ pub enum Kind {
     /// Any other Markdown, including files without frontmatter.
     #[default]
     Note,
+    /// Something to do regularly, tracked day by day (check-ins).
+    Habit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -87,7 +89,7 @@ macro_rules! keyword_enum {
     };
 }
 
-keyword_enum!(Kind { Project => "project", Task => "task", Event => "event", Note => "note" });
+keyword_enum!(Kind { Project => "project", Task => "task", Event => "event", Note => "note", Habit => "habit" });
 keyword_enum!(Status { Todo => "todo", Done => "done", Cancelled => "cancelled" });
 keyword_enum!(Priority { Low => "low", Medium => "medium", High => "high", Urgent => "urgent" });
 
@@ -102,3 +104,12 @@ pub enum RepeatFrom {
 }
 
 keyword_enum!(RepeatFrom { Schedule => "schedule", Completion => "completion" });
+
+/// The period of a "times per period" habit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Period {
+    Week,
+    Month,
+}
+
+keyword_enum!(Period { Week => "week", Month => "month" });

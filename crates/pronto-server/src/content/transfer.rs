@@ -15,17 +15,20 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::model::Kind;
 use crate::model::recurrence::Rule;
+use crate::model::{Kind, Period};
 use crate::vault::fs::{free_dir, free_path, write_atomic};
 use crate::vault::title::{file_stem, slug};
-use crate::vault::{Document, PROJECT_FILE, ScanReport, ScannedFile, scan};
+use crate::vault::{Document, PROJECT_FILE, ScanReport, ScannedFile, log, scan};
 
 use super::patch::clean_title;
 use super::store::{Checkin, CheckinState};
 use super::{Content, Imported, Item};
 
-/// Repeating tasks' check-ins, by task.
+/// A day of an item's history: day, state, amount, note.
+pub type DayRecord = (jiff::civil::Date, CheckinState, Option<i32>, Option<String>);
+
+/// Repeating tasks' and habits' check-ins, by item.
 type Checkins = HashMap<Uuid, Vec<Checkin>>;
 
 /// Where items without a project go in an exported space.
@@ -84,25 +87,14 @@ pub async fn import(content: &Content, vault: &Path, space_id: Uuid) -> anyhow::
         let project_id = f.project_dir.as_deref().and_then(|d| project_ids.get(d)).copied();
         let updated_at = times.get(&f.path).map_or_else(Timestamp::now, |t| t.modified);
         let mut notes = Vec::new();
-        let item = match to_item(f, id_of(f), project_id, space_id, updated_at, &task_ids, &mut notes) {
-            Ok(item) => item,
+        let (item, checkins) = match to_item(f, id_of(f), project_id, space_id, updated_at, &task_ids, &mut notes) {
+            Ok(parsed) => parsed,
             Err(reason) => {
                 report.skipped.push((f.path.clone(), reason));
                 continue;
             }
         };
         report.warnings.extend(notes.into_iter().map(|n| (f.path.clone(), n)));
-        // A repeating task's history: its `done` and `skipped` days.
-        let checkins: Vec<_> = if item.kind == Kind::Task {
-            let doc = &f.document;
-            doc.done
-                .iter()
-                .map(|d| (*d, CheckinState::Done))
-                .chain(doc.skipped.iter().map(|d| (*d, CheckinState::Skipped)))
-                .collect()
-        } else {
-            Vec::new()
-        };
         match content.import_item(&item, &checkins).await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
             Imported::Created => report.created += 1,
             Imported::Updated => report.updated += 1,
@@ -165,9 +157,10 @@ fn to_item(
     updated_at: Timestamp,
     tasks: &HashSet<Uuid>,
     notes: &mut Vec<String>,
-) -> Result<Item, String> {
+) -> Result<(Item, Vec<DayRecord>), String> {
     let doc = &f.document;
     let (task, event, project) = (doc.kind == Kind::Task, doc.kind == Kind::Event, doc.kind == Kind::Project);
+    let habit = doc.kind == Kind::Habit;
     if event && doc.start.is_none() {
         return Err("event has no valid `start`".into());
     }
@@ -263,6 +256,36 @@ fn to_item(
     item.updated_at = updated_at;
     item.body = Some(doc.body.clone());
 
+    // History: a repeating task's `done`/`skipped` days, a habit's log.
+    let mut history: Vec<DayRecord> = Vec::new();
+    if task {
+        history.extend(doc.done.iter().map(|d| (*d, CheckinState::Done, None, None)));
+        history.extend(doc.skipped.iter().map(|d| (*d, CheckinState::Skipped, None, None)));
+    }
+    if habit {
+        match log::split(&doc.body) {
+            Ok((rest, entries)) => {
+                item.body = Some(rest);
+                history.extend(entries.into_iter().map(|e| {
+                    let state = if e.done { CheckinState::Done } else { CheckinState::Skipped };
+                    (e.day, state, e.amount.and_then(|a| i32::try_from(a).ok()), e.note)
+                }));
+            }
+            Err(e) => notes.push(format!("{e}; the `## Log` stays in the body, without check-ins")),
+        }
+        habit_properties(doc, &mut item, history.first().map(|h| h.0), notes, m);
+    } else {
+        for (name, value) in [
+            ("habit", doc.habit.clone()),
+            ("goal", doc.goal.map(|g| g.to_string())),
+            ("unit", doc.unit.clone()),
+            ("starts", doc.starts.map(|d| d.to_string())),
+            ("archived", doc.archived.then(|| "true".to_owned())),
+        ] {
+            keep(false, name, value, m);
+        }
+    }
+
     item.extra = yaml_to_json(&doc.extra);
     for (name, value) in misplaced {
         notes.push(format!("`{name}` doesn't apply to a {}; kept in `extra`", doc.kind));
@@ -274,7 +297,46 @@ fn to_item(
         notes.push(format!("`parent` {parent} isn't another task in this vault; dropped"));
         item.parent_id = None;
     }
-    Ok(item)
+    Ok((item, history))
+}
+
+/// A habit's definition from its properties. Like the API, a habit always
+/// has one schedule (daily when missing) and a first day.
+fn habit_properties(
+    doc: &Document,
+    item: &mut Item,
+    first_check_in: Option<jiff::civil::Date>,
+    notes: &mut Vec<String>,
+    misplaced: &mut Vec<(&'static str, String)>,
+) {
+    let schedule = doc.habit.as_deref().map(str::trim);
+    let times = schedule.and_then(|s| {
+        let (n, period) = s.split_once('/')?;
+        let n: u32 = n.trim().parse().ok()?;
+        let period: Period = period.trim().parse().ok()?;
+        let max = if period == Period::Week { 7 } else { 31 };
+        (1..=max).contains(&n).then_some((n, period))
+    });
+    match (schedule, times) {
+        (_, Some((n, period))) => {
+            item.times = Some(n);
+            item.period = Some(period);
+        }
+        (Some(text), None) => match text.parse::<Rule>() {
+            Ok(rule) => item.repeat = Some(rule.to_string()),
+            Err(e) => {
+                notes.push(format!("`habit` isn't a schedule Pronto can follow ({e}); daily, and kept in `extra`"));
+                misplaced.push(("habit", text.to_owned()));
+                item.repeat = Some("FREQ=DAILY".into());
+            }
+        },
+        (None, None) => item.repeat = Some("FREQ=DAILY".into()),
+    }
+    item.goal = doc.goal.filter(|g| (1..=1_000_000).contains(g));
+    item.unit = doc.unit.clone().filter(|_| item.goal.is_some());
+    item.archived = doc.archived;
+    let created = doc.created.map(|c| super::repeat::to_civil(c, None).date());
+    item.starts_on = doc.starts.or(created).or(first_check_in).or_else(|| Some(super::today_utc()));
 }
 
 /// Frontmatter properties as JSON. Values JSON can't hold (non-string keys,
@@ -302,7 +364,8 @@ pub async fn export(content: &Content, dir: &Path, spaces: Vec<(String, Uuid)>) 
     for (folder, space_id) in spaces {
         let items = content.all_in(space_id).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let mut checkins = HashMap::new();
-        for task in items.iter().filter(|i| i.kind == Kind::Task && i.repeat.is_some()) {
+        let has_history = |i: &&Item| i.kind == Kind::Habit || (i.kind == Kind::Task && i.repeat.is_some());
+        for task in items.iter().filter(has_history) {
             let history = content.checkins(task.id, None, None).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
             if !history.is_empty() {
                 checkins.insert(task.id, history);
@@ -386,10 +449,40 @@ fn write_space(root: &Path, mut items: Vec<Item>, checkins: &Checkins) -> io::Re
 fn write_item(path: &Path, item: &Item, checkins: &[Checkin]) -> io::Result<()> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let needs_title = item.kind == Kind::Project || stem != item.title;
+    let habit = item.kind == Kind::Habit;
     let days = |state: CheckinState| -> Vec<jiff::civil::Date> {
+        if habit {
+            return Vec::new();
+        }
         checkins.iter().filter(|c| c.state == state).map(|c| c.day).collect()
     };
+    let body = item.body.clone().unwrap_or_default();
+    // A habit's check-ins go in its `## Log`.
+    let body = if habit {
+        let entries: Vec<log::Entry> = checkins
+            .iter()
+            .map(|c| log::Entry {
+                day: c.day,
+                done: c.state == CheckinState::Done,
+                amount: c.amount.and_then(|a| u32::try_from(a).ok()),
+                note: c.note.clone(),
+            })
+            .collect();
+        log::join(&body, &entries)
+    } else {
+        body
+    };
+    let schedule = match (&item.repeat, item.times, item.period) {
+        (Some(rule), ..) => Some(rule.clone()),
+        (None, Some(times), Some(period)) => Some(format!("{times}/{period}")),
+        _ => None,
+    };
     let doc = Document {
+        habit: if habit { schedule } else { None },
+        goal: item.goal,
+        unit: item.unit.clone(),
+        starts: item.starts_on,
+        archived: item.archived,
         repeat_from: item.repeat_from,
         occurrence: item.occurrence,
         skip: item.skip.clone(),
@@ -407,7 +500,7 @@ fn write_item(path: &Path, item: &Item, checkins: &[Checkin]) -> io::Result<()> 
         start: item.start,
         end: item.end,
         timezone: item.timezone.clone(),
-        repeat: item.repeat.clone(),
+        repeat: if habit { None } else { item.repeat.clone() },
         location: item.location.clone(),
         section: item.section.clone(),
         parent: item.parent_id,
@@ -417,7 +510,7 @@ fn write_item(path: &Path, item: &Item, checkins: &[Checkin]) -> io::Result<()> 
         sections: item.sections.clone(),
         created: item.created,
         extra: json_to_yaml(&item.extra),
-        body: item.body.clone().unwrap_or_default(),
+        body,
     };
     write_atomic(path, doc.to_markdown().as_bytes())
 }

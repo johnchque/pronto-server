@@ -8,6 +8,7 @@ mod account;
 mod admin;
 mod auth;
 mod etag;
+mod habits;
 mod items;
 mod lists;
 mod repeating;
@@ -64,18 +65,19 @@ pub use crate::error::ErrorBody;
         (name = "tasks", description = "Tasks. Today and overdue: `status=todo&date_to=<today>`"),
         (name = "events", description = "Events. A day's agenda: `from=<day>&to=<day>`"),
         (name = "notes", description = "Notes: documents, alone or in a project"),
+        (name = "habits", description = "Habits: a schedule, daily check-ins, streaks"),
         (name = "search", description = "Full-text search across all kinds"),
         (name = "spaces", description = "Shared spaces and their members (roles: owner, editor, contributor)"),
         (name = "sync", description = "Offline-first sync: pull changes, push edits, listen for events"),
     ),
-    components(schemas(ErrorBody, sync::SyncEvent))
+    components(schemas(ErrorBody, sync::SyncEvent, sync::CheckinFields))
 )]
 struct ApiDoc;
 
 /// The bearer token scheme referenced by protected endpoints.
 struct Security;
 
-/// Search results and sync pulls mix the four kinds (`AnyItem`). Declaring
+/// Search results and sync pulls mix the five kinds (`AnyItem`). Declaring
 /// `kind` as the discriminator lets client generators pick the right type.
 struct KindDiscriminator;
 
@@ -87,7 +89,7 @@ impl Modify for KindDiscriminator {
         if let Some(RefOr::T(Schema::OneOf(one_of))) = components.schemas.get_mut("AnyItem") {
             one_of.discriminator = Some(Discriminator::with_mapping(
                 "kind",
-                ["project", "task", "event", "note"].map(|kind| {
+                ["project", "task", "event", "note", "habit"].map(|kind| {
                     let schema = format!("{}{}", kind[..1].to_uppercase(), &kind[1..]);
                     (kind, format!("#/components/schemas/{schema}"))
                 }),
@@ -130,6 +132,12 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
         .routes(routes!(items::events::get, items::events::update, items::events::delete))
         .routes(routes!(lists::list_notes, items::notes::create))
         .routes(routes!(items::notes::get, items::notes::update, items::notes::delete))
+        .routes(routes!(lists::list_habits, items::habits::create))
+        .routes(routes!(habits::due))
+        .routes(routes!(habits::checkins))
+        .routes(routes!(habits::set_checkin, habits::delete_checkin))
+        .routes(routes!(habits::stats))
+        .routes(routes!(items::habits::get, items::habits::update, items::habits::delete))
         .routes(routes!(search::search))
         .routes({
             // A device back from a long time offline pushes up to 500 edits,

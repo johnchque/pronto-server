@@ -38,6 +38,11 @@ pub const KNOWN_PROPERTIES: &[&str] = &[
     "series",
     "done",
     "skipped",
+    "habit",
+    "goal",
+    "unit",
+    "starts",
+    "archived",
     "location",
     "section",
     "sections",
@@ -79,6 +84,16 @@ pub struct Document {
     /// Repeating tasks: the days it was done, and skipped (its check-ins).
     pub done: Vec<Date>,
     pub skipped: Vec<Date>,
+    /// Habits: the schedule, an RRULE (`FREQ=WEEKLY;BYDAY=MO`) or times per
+    /// period (`3/week`, `10/month`).
+    pub habit: Option<String>,
+    /// Habits: an amount per day, and its unit.
+    pub goal: Option<u32>,
+    pub unit: Option<String>,
+    /// Habits: the first day it counts.
+    pub starts: Option<Date>,
+    /// Habits: paused or finished (`archived: true`).
+    pub archived: bool,
     pub location: Option<String>,
     pub section: Option<String>,
     pub parent: Option<Uuid>,
@@ -164,6 +179,11 @@ impl Document {
             series: p.parsed("series", |s| s.parse::<Uuid>().ok()),
             done: p.parsed_list("done", |s| s.parse::<Date>().ok()),
             skipped: p.parsed_list("skipped", |s| s.parse::<Date>().ok()),
+            habit: p.string("habit"),
+            goal: p.parsed("goal", |s| s.trim().parse::<u32>().ok()),
+            unit: p.string("unit"),
+            starts: p.parsed("starts", |s| s.trim().parse::<Date>().ok()),
+            archived: p.parsed("archived", |s| s.trim().parse::<bool>().ok()).unwrap_or(false),
             location: p.string("location"),
             section: p.string("section"),
             parent: p.parsed("parent", |s| s.parse::<Uuid>().ok()),
@@ -212,6 +232,11 @@ impl Document {
         put("series", self.series.map(|v| s(&v)));
         put("done", strings(self.done.iter().map(ToString::to_string).collect()));
         put("skipped", strings(self.skipped.iter().map(ToString::to_string).collect()));
+        put("habit", self.habit.as_ref().map(|v| s(v)));
+        put("goal", self.goal.map(Value::from));
+        put("unit", self.unit.as_ref().map(|v| s(v)));
+        put("starts", self.starts.map(|v| s(&v)));
+        put("archived", self.archived.then_some(Value::Bool(true)));
         put("location", self.location.as_ref().map(|v| s(v)));
         put("section", self.section.as_ref().map(|v| s(v)));
         put("parent", self.parent.map(|v| s(&v)));

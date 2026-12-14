@@ -74,10 +74,12 @@ phone out), `POST /me/password` (logs out every other device), and
 
 **Settings** are per person and the same on every device:
 
-- `GET /me/settings` → `{theme, timezone, updated_at, etag}`.
+- `GET /me/settings` → `{theme, timezone, week_start, updated_at, etag}`.
   - `theme`: `system` (default; follow the device), `light` or `dark`.
   - `timezone`: an IANA name (`Europe/Berlin`), or `null` when not set.
-- `PATCH /me/settings` with `{theme?, timezone?}`. Absent keeps a setting;
+  - `week_start`: `monday` (default) or `sunday`: for "times a week"
+    habits, and your week views.
+- `PATCH /me/settings` with `{theme?, timezone?, week_start?}`. Absent keeps a setting;
   `null` puts it back to the default. `If-Match` works as for items.
   Unknown zones are `400 invalid_timezone`.
 - Offline, change settings locally and send them with your next push (see
@@ -86,7 +88,7 @@ phone out), `POST /me/password` (logs out every other device), and
 
 ## 3. The data
 
-Four kinds of item, each with its own endpoints and type:
+Five kinds of item, each with its own endpoints and type:
 
 | Kind | Endpoints | Own fields |
 |---|---|---|
@@ -94,6 +96,7 @@ Four kinds of item, each with its own endpoints and type:
 | Task | `/tasks` | `project_id`, `parent_id` (subtasks), `section`, `status` (`todo`/`done`/`cancelled`), `priority` (`low`/`medium`/`high`/`urgent`), `due`, `scheduled`, `duration_minutes`, `completed`, `repeat`, `repeat_from`, `occurrence` |
 | Event | `/events` | `project_id`, `section`, `start` (required), `end`, `timezone`, `location`, `repeat`, `skip`, `series_id`, `occurrence` |
 | Note | `/notes` | `project_id`, `section` |
+| Habit | `/habits` | `project_id`, `section`, `repeat` or `times`+`period`, `goal`, `unit`, `starts_on`, `archived` (see "Habits") |
 
 Every item also has `id` (UUID), `space_id`,
 `title`, `tags`, `extra` (custom properties, any JSON), `created`,
@@ -197,6 +200,51 @@ everything in it (nested projects included); deleting a task deletes its
 subtasks. If your app offers undo or a trash, keep the item locally (e.g.
 move its file to `.trash/`) and re-create it on undo with a new id: a
 deleted id is never accepted again.
+
+### Habits
+
+A habit is something to do regularly ("Drink water", "Run"), tracked day by
+day with **check-ins**. The server owns the rules (what's due, streaks), so
+every app shows the same numbers; draw them however you like.
+
+- **Schedule**, exactly one: `repeat`, an RRULE for "on certain days"
+  (`FREQ=WEEKLY;BYDAY=MO,WE,FR`), or `times` + `period` for "3 a week" or
+  "10 a month", on any days. A new habit without one is daily. To switch,
+  clear the other in the same change: `{"times": 3, "period": "week",
+  "repeat": null}`. Errors: `invalid_habit`, `invalid_repeat`.
+- **Goal** (optional): `goal` per day with a `unit` ("8 glasses"). A day is
+  done when its check-in reaches the goal; a smaller `amount` is *partial*.
+  `done` without an amount counts as done.
+- `starts_on`: the first day it counts. **Send the user's today** when
+  creating (the default is today in UTC). `archived: true` pauses or ends
+  it: kept with its history, never due.
+- **Check-ins**, one per habit and day:
+  - `PUT /habits/{id}/checkins/{day}` with `{state: done|skipped, amount?,
+    note?}` sets the day (replacing it). `day` is the calendar day where the
+    user is. `skipped` is a rest day (sick, travelling): it doesn't break
+    the streak. A day more than one day ahead of UTC is
+    `checkin_in_future`.
+  - `DELETE /habits/{id}/checkins/{day}` removes it (contributors: only
+    their own, else `403 delete_not_allowed`).
+  - `GET /habits/{id}/checkins?from&to` for a calendar.
+  - In a shared space, there's one check-in per day, whoever did it
+    (`by_user`).
+- **Today:** `GET /habits/due?tz=<zone>` (or `day=`) → `{day, items: [{habit,
+  checkin, progress}]}`: the habits due that day, with that day's check-in
+  (a habit done today still shows, ticked). `progress` is `{done, target}`
+  for "times per period" habits: the target drops with skipped days.
+- **Stats:** `GET /habits/{id}/stats?tz=&from=&to=` → `current_streak`,
+  `longest_streak`, `streak_unit` (`day`, or `week`/`month` for "times per
+  period"), and for the range `done`, `partial`, `skipped`, `missed`,
+  `rate` (done ÷ (done + missed), `null` if nothing was due). Today (the
+  current period) doesn't break a streak until it's over.
+- **Offline:** push check-ins as mutations with `kind: "checkin"`, `op:
+  "update"` (set) or `"delete"`, `item_id` = the check-in id (UUIDv5 of
+  `"{habit_id}/{day}"` in namespace `1c4e7b2a-9f30-4d61-8a5e-0b7c2d94e613`),
+  and `fields` = `{habit_id, day, state, amount?, note?}` (`CheckinFields`).
+  The latest edit of a day wins, like an item field. Compute streaks
+  locally with the rules above while offline, and trust the server's once
+  online.
 
 ### Sharing (spaces)
 
@@ -311,7 +359,7 @@ Three endpoints:
 - **sync state:** `cursor`, the next mutation id (starts at 1, per device,
   never reused), your HLC state (`last_ms`, `counter`), and `seen` (the
   server `clock` from the last pull).
-- **settings:** the last known `theme` and `timezone`, plus any local change
+- **settings:** the last known `theme`, `timezone` and `week_start`, plus any local change
   not pushed yet (with the HLC time it was made).
 
 ### Making an edit
@@ -444,6 +492,17 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 ## Changes
 
 Newest first. Server work that changes anything above must add an entry.
+
+- **M8.5 (habits):**
+  - A fifth kind, `habit`, at `/habits` (and in search, sync and `AnyItem`
+    with `kind: habit`).
+  - Check-ins: `GET /habits/{id}/checkins`, `PUT`/`DELETE
+    /habits/{id}/checkins/{day}`; sync pushes accept `kind: checkin`.
+  - `GET /habits/due`, `GET /habits/{id}/stats`.
+  - Settings: `week_start` (`monday`/`sunday`).
+  - Sync `kind` (push and `deleted`) can be `habit`.
+  - New error codes: `invalid_habit`, `invalid_checkin`,
+    `checkin_in_future`.
 
 - **M8 (recurrence):**
   - `repeat` is validated (`invalid_repeat`) and stored in canonical form.

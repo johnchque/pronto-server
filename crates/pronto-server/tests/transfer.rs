@@ -329,3 +329,63 @@ async fn repeating_items_and_their_history_round_trip(pool: PgPool) {
     let starts: Vec<&str> = week["items"].as_array().unwrap().iter().map(|e| e["start"].as_str().unwrap()).collect();
     assert_eq!(starts, ["2027-01-04T09:00", "2027-01-06T11:00", "2027-01-07T09:00"]);
 }
+
+#[sqlx::test]
+async fn habits_and_their_log_round_trip(pool: PgPool) {
+    let (s, t) = server_with_user(pool).await;
+    let water = s
+        .post(
+            "/api/v1/habits",
+            Some(&t),
+            json!({ "title": "Water", "goal": 8, "unit": "glasses", "starts_on": "2026-12-01", "body": "Before coffee." }),
+        )
+        .await
+        .body;
+    let id = water["id"].as_str().unwrap();
+    for (day, body) in [
+        ("2026-12-01", json!({ "state": "done", "amount": 8, "note": "easy" })),
+        ("2026-12-02", json!({ "state": "skipped" })),
+    ] {
+        let res = s.request("PUT", &format!("/api/v1/habits/{id}/checkins/{day}"), Some(&t), Some(body)).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    export(&s.pool, dir.path(), Some("john")).await.unwrap();
+    let file = &snapshot(dir.path())["john/Inbox/Water.md"];
+    assert!(file.contains("type: habit\n"), "{file}");
+    assert!(file.contains("habit: FREQ=DAILY\ngoal: 8\nunit: glasses\nstarts: 2026-12-01\n"), "{file}");
+    assert!(file.ends_with("Before coffee.\n\n## Log\n- 2026-12-01 done 8: easy\n- 2026-12-02 skipped\n"), "{file}");
+
+    // A habit written by hand, into another account.
+    let source = tempfile::tempdir().unwrap();
+    write(
+        source.path(),
+        "ana/Health/Run.md",
+        "---\ntype: habit\nhabit: 3/week\nstarts: 2026-11-30\n---\nEasy pace.\n\n## Log\n- 2026-12-01 done\n- 2026-11-30 done 5: rainy\n",
+    );
+    write(source.path(), "ana/Health/Stretch.md", "---\ntype: habit\n---\n## Log\n- someday done\n");
+    let ana = s.signup("ana").await;
+    let report = import(&s.pool, source.path(), "ana").await.unwrap();
+    assert_eq!((report.created, report.skipped.len()), (2, 0), "{:?}", report.skipped);
+    assert!(
+        report.warnings.iter().any(|(p, w)| p.ends_with("Stretch.md") && w.contains("log line")),
+        "{:?}",
+        report.warnings
+    );
+    let habits = s.get("/api/v1/habits?include=body", &ana).await.body;
+    let run = habits["items"].as_array().unwrap().iter().find(|h| h["title"] == "Run").unwrap();
+    assert_eq!(
+        (run["times"].clone(), run["period"].clone(), run["repeat"].clone()),
+        (json!(3), json!("week"), Value::Null)
+    );
+    assert_eq!(run["body"], "Easy pace.\n");
+    let log = s.get(&format!("/api/v1/habits/{}/checkins", run["id"].as_str().unwrap()), &ana).await.body;
+    assert_eq!(
+        (log[0]["day"].as_str(), log[0]["amount"].clone(), log[0]["note"].as_str()),
+        (Some("2026-11-30"), json!(5), Some("rainy"))
+    );
+    let stretch = habits["items"].as_array().unwrap().iter().find(|h| h["title"] == "Stretch").unwrap();
+    assert_eq!(stretch["repeat"], "FREQ=DAILY", "no schedule: daily");
+    assert!(stretch["body"].as_str().unwrap().contains("- someday done"), "the unreadable log stays in the body");
+}

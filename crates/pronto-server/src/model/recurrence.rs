@@ -280,6 +280,14 @@ impl Rule {
         self.occurrences(after, until).nth(1)
     }
 
+    /// Whether a series starting on `start` really has it as an occurrence.
+    /// (RFC 5545 counts the start as the first occurrence even when it
+    /// doesn't match, e.g. a Tuesday start of `BYDAY=MO`; calendars do, but a
+    /// habit shouldn't be due that day.)
+    pub fn admits(&self, start: Date) -> bool {
+        self.period_days(start, 0).is_some_and(|days| days.contains(&start))
+    }
+
     /// Whether `day` (in the start's month) passes `BYMONTH`.
     fn month_ok(&self, date: Date) -> bool {
         self.by_month.is_empty() || self.by_month.contains(&date.month())
@@ -443,6 +451,20 @@ mod tests {
         let r = rule(r);
         let until = r.until_in(|ts| jiff::tz::Offset::UTC.to_datetime(ts));
         r.occurrences(dt(start), until).take(n).map(|d| d.date().to_string()).collect()
+    }
+
+    #[test]
+    fn knows_whether_the_start_matches() {
+        let d = |s: &str| s.parse::<Date>().unwrap();
+        // 2026-12-14 is a Monday, the 2nd Monday of December.
+        assert!(rule("FREQ=WEEKLY;BYDAY=MO,WE").admits(d("2026-12-14")));
+        assert!(!rule("FREQ=WEEKLY;BYDAY=MO,WE").admits(d("2026-12-15")));
+        assert!(rule("FREQ=DAILY").admits(d("2026-12-15")));
+        assert!(rule("FREQ=WEEKLY").admits(d("2026-12-15")));
+        assert!(rule("FREQ=MONTHLY;BYDAY=2MO").admits(d("2026-12-14")));
+        assert!(!rule("FREQ=MONTHLY;BYDAY=1MO").admits(d("2026-12-14")));
+        assert!(rule("FREQ=MONTHLY;BYMONTHDAY=-1").admits(d("2026-12-31")));
+        assert!(!rule("FREQ=MONTHLY;BYMONTHDAY=-1").admits(d("2026-12-30")));
     }
 
     #[test]

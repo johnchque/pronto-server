@@ -114,6 +114,11 @@ Bring the insurance card.
 | `sections`  | project         | list of section names, in display order                   |
 | `tags`      | all             | list of strings (Obsidian `tags`)                         |
 | `created`   | all             | datetime                                                  |
+| `habit`     | habit           | the schedule: an RRULE (`FREQ=WEEKLY;BYDAY=MO,WE,FR`) or times per period (`3/week`, `10/month`). Missing → daily. |
+| `goal`      | habit           | an amount per day, e.g. `8`                               |
+| `unit`      | habit           | the goal's unit, e.g. `glasses`                           |
+| `starts`    | habit           | the first day it counts (date). Missing → `created`, else the first logged day. |
+| `archived`  | habit           | `true`: paused or finished; kept, never due               |
 
 **Unknown properties are preserved** when Pronto rewrites a file, so you can
 add your own.
@@ -130,3 +135,26 @@ add your own.
 
 Free Markdown. For tasks and events it's the description; for notes and
 projects it's the document itself.
+
+A habit's check-ins are a `## Log` section at the end of its body, one line
+per day, oldest first: `done` or `skipped`, an optional amount, and an
+optional note after `: `.
+
+```markdown
+---
+type: habit
+habit: 3/week
+goal: 30
+unit: minutes
+starts: 2026-11-30
+---
+Easy pace, after work.
+
+## Log
+- 2026-11-30 done 35: by the river
+- 2026-12-02 skipped: sick
+- 2026-12-03 done
+```
+
+If a log line can't be read, `pronto import` leaves the whole log in the
+body (nothing is lost) and reports the line.

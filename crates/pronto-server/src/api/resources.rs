@@ -1,9 +1,9 @@
-//! The four resources (`Project`, `Task`, `Event`, `Note`) as the API shows
-//! them, and their create/update bodies. Each has its own type so generated
-//! clients get exact types: a `Task` has `status` and `due`, an `Event` has a
-//! required `start`, a `Note` has neither.
+//! The five resources (`Project`, `Task`, `Event`, `Note`, `Habit`) as the
+//! API shows them, and their create/update bodies. Each has its own type so
+//! generated clients get exact types: a `Task` has `status` and `due`, an
+//! `Event` has a required `start`, a `Note` has neither.
 //!
-//! All four are stored the same way (see `content::Item`); these types are
+//! All five are stored the same way (see `content::Item`); these types are
 //! only the API's view of them.
 
 use jiff::Timestamp;
@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, RepeatFrom, Status, When};
+use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
 
 use crate::content::Item;
 use crate::content::patch::{ItemPatch, Nullable, nullable};
@@ -162,7 +162,33 @@ resource!(
     }
 );
 
-/// Any of the four, tagged with `kind`. Used where kinds are mixed (search).
+resource!(
+    /// Something to do regularly, tracked day by day with check-ins.
+    Habit: Kind::Habit,
+    {
+        project_id: Option<Uuid> = |i| i.project_id,
+        section: Option<String> = |i| i.section.clone(),
+        /// "On certain days": an iCalendar RRULE, e.g.
+        /// `FREQ=WEEKLY;BYDAY=MO,WE,FR`. `null` when `times` is set.
+        repeat: Option<String> = |i| i.repeat.clone(),
+        /// "`times` per `period`" (e.g. 3 a week), on any days. `null` when
+        /// `repeat` is set.
+        times: Option<u32> = |i| i.times,
+        period: Option<Period> = |i| i.period,
+        /// An amount per day (e.g. 8); a day is done when a check-in reaches
+        /// it. `null`: simply done or not.
+        goal: Option<u32> = |i| i.goal,
+        /// The goal's unit, e.g. `glasses`.
+        unit: Option<String> = |i| i.unit.clone(),
+        /// The first day it counts.
+        #[schema(value_type = String, format = Date)]
+        starts_on: jiff::civil::Date = |i| i.starts_on.expect("the database guarantees habits have a start"),
+        /// Paused or finished: kept with its history, never due.
+        archived: bool = |i| i.archived,
+    }
+);
+
+/// Any of the five, tagged with `kind`. Used where kinds are mixed (search).
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum AnyItem {
@@ -170,6 +196,7 @@ pub enum AnyItem {
     Task(Task),
     Event(Event),
     Note(Note),
+    Habit(Habit),
 }
 
 impl AnyItem {
@@ -179,6 +206,7 @@ impl AnyItem {
             Self::Task(t) => t.id,
             Self::Event(e) => e.id,
             Self::Note(n) => n.id,
+            Self::Habit(h) => h.id,
         }
     }
 
@@ -188,6 +216,7 @@ impl AnyItem {
             Kind::Task => Self::Task(Task::build(item)),
             Kind::Event => Self::Event(Event::build(item)),
             Kind::Note => Self::Note(Note::build(item)),
+            Kind::Habit => Self::Habit(Habit::build(item)),
         }
     }
 }
@@ -372,6 +401,30 @@ write_bodies!(CreateNote, NotePatch,
         section: String,
     }
     plain {}
+    create_only {}
+    update_only {}
+);
+
+write_bodies!(CreateHabit, HabitPatch,
+    nullable {
+        project_id: Uuid,
+        section: String,
+        /// "On certain days" (an RRULE). A new habit with no schedule is
+        /// daily. Clear it (`null`) when switching to `times`.
+        repeat: String,
+        /// 1–7 a week, 1–31 a month; with `period`.
+        times: u32,
+        period: Period,
+        /// 1–1000000.
+        goal: u32,
+        unit: String,
+    }
+    plain {
+        /// Default: today (send the user's today).
+        #[schema(value_type = Option<String>, format = Date)]
+        starts_on: Option<jiff::civil::Date>,
+        archived: Option<bool>,
+    }
     create_only {}
     update_only {}
 );

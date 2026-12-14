@@ -16,7 +16,7 @@ Read before changing code:
 
 Key rules (details in CONVENTIONS.md):
 - The server never shapes screens: resource endpoints with filters only.
-- Each kind (project/task/event/note) has its own typed API schemas.
+- Each kind (project/task/event/note/habit) has its own typed API schemas.
 - Every write is one transaction (row + change log + field clocks) through
   `Content`'s `*_inner` methods and `Store::save`/`delete`; never write items
   any other way. Conflicts are per field, latest edit wins, text never lost.
@@ -24,8 +24,8 @@ Key rules (details in CONVENTIONS.md):
   `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
 - Schema changes are new numbered migrations (`migrations/0002_…`, …): a
   deployed server has real data. Never edit an applied migration.
-- Plans for upcoming work: `docs/plans/` (M6.6: hardening after the review;
-  M8.5: habits; M8.6: Apple/Google Calendar).
+- Plans: `docs/plans/` (upcoming: M6.6 hardening after the review, M8.6
+  Apple/Google Calendar; done: M8 recurrence, M8.5 habits).
 - Decisions and why: `docs/decisions/` (0001: the server stores data in
   Postgres; files live on the devices).
 - Run one server instance per database (see ARCHITECTURE.md, "Running one

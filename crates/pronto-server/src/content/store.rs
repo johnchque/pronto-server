@@ -14,7 +14,7 @@ use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, RepeatFrom, Status, When};
+use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
 
 use super::Item;
 use super::hlc::Hlc;
@@ -150,6 +150,8 @@ pub struct Filter {
     pub section: Option<Option<String>>,
     pub status: Option<Status>,
     pub priority: Option<Priority>,
+    /// Habits: archived or active ones only.
+    pub archived: Option<bool>,
     /// Case-insensitive, like Obsidian tags.
     pub tag: Option<String>,
     /// Coarse date window (a day of slack each side, so time zones can be
@@ -199,24 +201,7 @@ impl Store {
         let version = upsert_row(&mut tx, item).await?;
         log_change(&mut tx, item.id, item.space_id, Entity::Item(item.kind), State::Present).await?;
         for c in checkins {
-            sqlx::query(
-                "INSERT INTO checkins (id, item_id, day, state, amount, note, by_user, at, clock)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                 ON CONFLICT (item_id, day) DO UPDATE SET state = excluded.state, amount = excluded.amount,
-                     note = excluded.note, by_user = excluded.by_user, at = excluded.at, clock = excluded.clock",
-            )
-            .bind(c.id)
-            .bind(c.item_id)
-            .bind(jiff_sqlx::Date::from(c.day))
-            .bind(c.state.as_str())
-            .bind(c.amount)
-            .bind(&c.note)
-            .bind(c.by_user)
-            .bind(jiff_sqlx::Timestamp::from(c.at))
-            .bind(&c.clock)
-            .execute(&mut *tx)
-            .await?;
-            log_change(&mut tx, c.id, item.space_id, Entity::Checkin, State::Present).await?;
+            write_checkin(&mut tx, c, item.space_id).await?;
         }
         sqlx::query(
             "INSERT INTO field_clocks (item_id, field, clock) SELECT $1, f, $3 FROM unnest($2::text[]) AS f
@@ -380,6 +365,21 @@ impl Store {
     }
 
     /// Whether `item` has a check-in for `day`.
+    /// Store one check-in of an item in `space_id` (insert or replace).
+    pub async fn put_checkin(&self, c: &Checkin, space_id: Uuid) -> sqlx::Result<()> {
+        let mut tx = self.begin_write().await?;
+        write_checkin(&mut tx, c, space_id).await?;
+        tx.commit().await
+    }
+
+    /// Remove a check-in, leaving a delete marker for devices.
+    pub async fn delete_checkin(&self, id: Uuid, space_id: Uuid) -> sqlx::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query("DELETE FROM checkins WHERE id = $1").bind(id).execute(&mut *tx).await?;
+        log_change(&mut tx, id, space_id, Entity::Checkin, State::Deleted).await?;
+        tx.commit().await
+    }
+
     pub async fn checkin_exists(&self, item: Uuid, day: Date) -> sqlx::Result<bool> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM checkins WHERE item_id = $1 AND day = $2)")
             .bind(item)
@@ -525,7 +525,8 @@ impl Store {
     /// `user`'s stored settings, if they ever changed any.
     pub async fn settings(&self, user: Uuid) -> sqlx::Result<Option<SettingsRow>> {
         sqlx::query_as(
-            "SELECT theme, timezone, theme_clock, timezone_clock, seq, version, updated_at
+            "SELECT theme, timezone, theme_clock, timezone_clock, week_start, week_start_clock, seq, version,
+                    updated_at
              FROM user_settings WHERE user_id = $1",
         )
         .bind(user)
@@ -538,19 +539,24 @@ impl Store {
         let mut tx = self.begin_write().await?;
         let saved = sqlx::query_as(
             "INSERT INTO user_settings
-                 (user_id, theme, timezone, theme_clock, timezone_clock, seq, version, updated_at)
-             VALUES ($1, $2, $3, $4, $5, nextval('change_seq'), 1, now())
+                 (user_id, theme, timezone, theme_clock, timezone_clock, week_start, week_start_clock, seq,
+                  version, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, nextval('change_seq'), 1, now())
              ON CONFLICT (user_id) DO UPDATE SET
                  theme = excluded.theme, timezone = excluded.timezone, theme_clock = excluded.theme_clock,
-                 timezone_clock = excluded.timezone_clock, seq = excluded.seq,
+                 timezone_clock = excluded.timezone_clock, week_start = excluded.week_start,
+                 week_start_clock = excluded.week_start_clock, seq = excluded.seq,
                  version = user_settings.version + 1, updated_at = excluded.updated_at
-             RETURNING theme, timezone, theme_clock, timezone_clock, seq, version, updated_at",
+             RETURNING theme, timezone, theme_clock, timezone_clock, week_start, week_start_clock, seq, version,
+                       updated_at",
         )
         .bind(user)
         .bind(&row.theme)
         .bind(&row.timezone)
         .bind(&row.theme_clock)
         .bind(&row.timezone_clock)
+        .bind(&row.week_start)
+        .bind(&row.week_start_clock)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -586,6 +592,8 @@ pub struct SettingsRow {
     pub timezone: Option<String>,
     pub theme_clock: Option<String>,
     pub timezone_clock: Option<String>,
+    pub week_start: String,
+    pub week_start_clock: Option<String>,
     pub seq: i64,
     pub version: i64,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
@@ -616,10 +624,32 @@ async fn log_change(
     Ok(())
 }
 
+async fn write_checkin(tx: &mut Transaction<'_, Postgres>, c: &Checkin, space_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO checkins (id, item_id, day, state, amount, note, by_user, at, clock)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (item_id, day) DO UPDATE SET state = excluded.state, amount = excluded.amount,
+             note = excluded.note, by_user = excluded.by_user, at = excluded.at, clock = excluded.clock",
+    )
+    .bind(c.id)
+    .bind(c.item_id)
+    .bind(jiff_sqlx::Date::from(c.day))
+    .bind(c.state.as_str())
+    .bind(c.amount)
+    .bind(&c.note)
+    .bind(c.by_user)
+    .bind(jiff_sqlx::Timestamp::from(c.at))
+    .bind(&c.clock)
+    .execute(&mut **tx)
+    .await?;
+    log_change(tx, c.id, space_id, Entity::Checkin, State::Present).await
+}
+
 /// Every item column, from `items i`.
 const COLUMNS: &str = "i.id, i.kind, i.space_id, i.project_id, i.title, i.section, i.parent_id, i.status,
     i.priority, i.due, i.scheduled, i.duration, i.completed, i.start_at, i.end_at, i.timezone, i.location, i.repeat,
     i.repeat_from, i.occurrence, i.skip, i.series_id,
+    i.habit_times, i.habit_period, i.habit_goal, i.habit_unit, i.habit_start, i.archived,
     i.color, i.sections, i.created, i.updated_at, i.version, i.extra, i.tags";
 
 fn body_column(with_body: bool) -> &'static str {
@@ -678,6 +708,9 @@ fn push_filter(q: &mut QueryBuilder<Postgres>, filter: &Filter) {
     }
     if let Some(status) = filter.status {
         q.push(" AND i.status = ").push_bind(status.as_str());
+    }
+    if let Some(archived) = filter.archived {
+        q.push(" AND i.archived = ").push_bind(archived);
     }
     if let Some(priority) = filter.priority {
         q.push(" AND i.priority = ").push_bind(priority_rank(priority));
@@ -754,6 +787,12 @@ struct Row {
     occurrence: Option<String>,
     skip: Option<Vec<String>>,
     series_id: Option<Uuid>,
+    habit_times: Option<i32>,
+    habit_period: Option<String>,
+    habit_goal: Option<i32>,
+    habit_unit: Option<String>,
+    habit_start: Option<String>,
+    archived: bool,
     color: Option<String>,
     sections: Option<Vec<String>>,
     created: Option<String>,
@@ -801,6 +840,12 @@ impl Row {
             occurrence: when(self.occurrence),
             skip: self.skip.unwrap_or_default().into_iter().filter_map(|s| s.parse().ok()).collect(),
             series_id: self.series_id,
+            times: self.habit_times.and_then(|t| u32::try_from(t).ok()),
+            period: self.habit_period.and_then(|p| p.parse().ok()),
+            goal: self.habit_goal.and_then(|g| u32::try_from(g).ok()),
+            unit: self.habit_unit,
+            starts_on: self.habit_start.and_then(|d| d.parse().ok()),
+            archived: self.archived,
             section: self.section,
             color: self.color,
             sections: self.sections.unwrap_or_default(),
@@ -824,9 +869,10 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
         "INSERT INTO items (id, kind, space_id, project_id, title, section, parent_id, status, priority,
                             due, scheduled, duration, completed, start_at, end_at, timezone, location, repeat,
                             color, sections, created, updated_at, version, extra, tags, tag_keys, tags_text, body,
-                            repeat_from, occurrence, skip, series_id)
+                            repeat_from, occurrence, skip, series_id, habit_times, habit_period, habit_goal,
+                            habit_unit, habit_start, archived)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-                 $21, $22, 1, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+                 $21, $22, 1, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37)
          ON CONFLICT (id) DO UPDATE SET
              kind = excluded.kind, space_id = excluded.space_id,
              project_id = excluded.project_id, title = excluded.title, section = excluded.section,
@@ -838,7 +884,9 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
              updated_at = excluded.updated_at, version = items.version + 1, extra = excluded.extra,
              tags = excluded.tags, tag_keys = excluded.tag_keys, tags_text = excluded.tags_text,
              body = excluded.body, repeat_from = excluded.repeat_from, occurrence = excluded.occurrence,
-             skip = excluded.skip, series_id = excluded.series_id
+             skip = excluded.skip, series_id = excluded.series_id, habit_times = excluded.habit_times,
+             habit_period = excluded.habit_period, habit_goal = excluded.habit_goal,
+             habit_unit = excluded.habit_unit, habit_start = excluded.habit_start, archived = excluded.archived
          RETURNING version",
     )
     .bind(item.id)
@@ -875,6 +923,12 @@ async fn upsert_row(tx: &mut Transaction<'_, Postgres>, item: &Item) -> sqlx::Re
             .then(|| item.skip.iter().map(When::to_string).collect::<Vec<_>>()),
     )
     .bind(item.series_id)
+    .bind(item.times.and_then(|t| i32::try_from(t).ok()))
+    .bind(item.period.map(Period::as_str))
+    .bind(item.goal.and_then(|g| i32::try_from(g).ok()))
+    .bind(&item.unit)
+    .bind(item.starts_on.map(|d| d.to_string()))
+    .bind(item.archived)
     .fetch_one(&mut **tx)
     .await
 }

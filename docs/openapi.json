@@ -3150,6 +3150,852 @@
         ]
       }
     },
+    "/api/v1/habits": {
+      "get": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "List habits, by title.",
+        "operationId": "listHabits",
+        "parameters": [
+          {
+            "name": "space_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "A project id, or `none` for habits without a project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "description": "A section name, or `none`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "description": "`false`: active habits only; `true`: archived ones. Default: both.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Include"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1–500; default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "u-int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Habit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "Create one. Returns it with its `ETag`.",
+        "operationId": "createHabit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHabit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Habit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Space not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/habits/due": {
+      "get": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "`GET /api/v1/habits/due`: the habits expected on a day (the \"Today\"\nlist), each with that day's check-in.",
+        "operationId": "listDueHabits",
+        "parameters": [
+          {
+            "name": "day",
+            "in": "query",
+            "description": "The day; default: today in `tz`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "IANA zone for \"today\". Default: your `timezone` setting, else UTC.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "space_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DueList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/habits/{id}/checkins": {
+      "get": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "`GET /api/v1/habits/{id}/checkins?from=…&to=…`: check-ins, oldest first\n(e.g. for a calendar).",
+        "operationId": "listHabitCheckins",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "From this day (inclusive).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Up to this day (inclusive).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CheckinView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/habits/{id}/checkins/{day}": {
+      "put": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "`PUT /api/v1/habits/{id}/checkins/{day}`: set the check-in for a day\n(replacing any). `day` is the calendar day where you are.",
+        "operationId": "setHabitCheckin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "day",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetCheckin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckinView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request (`checkin_in_future`, `invalid_checkin`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "`DELETE /api/v1/habits/{id}/checkins/{day}`: remove a day's check-in\n(tapped by mistake). Contributors can remove only their own.",
+        "operationId": "deleteHabitCheckin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "day",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`delete_not_allowed`: someone else's, and you're a contributor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or no check-in that day",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/habits/{id}/stats": {
+      "get": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "`GET /api/v1/habits/{id}/stats`: current and longest streak, and how the\nrange went. Streaks always look at the whole history.",
+        "operationId": "getHabitStats",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "From this day (default: the habit's first day).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Up to this day (default: today).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "IANA zone for \"today\". Default: your `timezone` setting, else UTC.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stats"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
+    "/api/v1/habits/{id}": {
+      "get": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "Get one, with its body. `If-None-Match` answers 304 when unchanged.",
+        "operationId": "getHabit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An etag you have; 304 if unchanged.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Habit"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the etag you sent"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "Delete it, with everything under it (a project's contents,\nnested projects included; a task's subtasks). Devices learn\nabout it on their next sync.",
+        "operationId": "deleteHabit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if it changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "habits"
+        ],
+        "summary": "Change fields: absent = keep, `null` = clear. Send `If-Match`\nwith the etag you have to avoid overwriting others' edits.",
+        "operationId": "updateHabit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The etag you have; 412 if it changed since.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HabitPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Habit"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Changed since your etag; reload and retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "token": []
+          }
+        ]
+      }
+    },
     "/api/v1/search": {
       "get": {
         "tags": [
@@ -3527,13 +4373,35 @@
                 }
               }
             ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Habit"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "habit"
+                    ]
+                  }
+                }
+              }
+            ]
           }
         ],
-        "description": "Any of the four, tagged with `kind`. Used where kinds are mixed (search).",
+        "description": "Any of the five, tagged with `kind`. Used where kinds are mixed (search).",
         "discriminator": {
           "propertyName": "kind",
           "mapping": {
             "event": "#/components/schemas/Event",
+            "habit": "#/components/schemas/Habit",
             "note": "#/components/schemas/Note",
             "project": "#/components/schemas/Project",
             "task": "#/components/schemas/Task"
@@ -3554,6 +4422,43 @@
             "type": "string"
           }
         }
+      },
+      "CheckinFields": {
+        "type": "object",
+        "description": "The `fields` of a check-in mutation (`kind: checkin`, `op: update`);\n`item_id` is the check-in's id, a UUIDv5 of `{habit_id}/{day}` in the\nnamespace `1c4e7b2a-9f30-4d61-8a5e-0b7c2d94e613`. Deletes need no fields.",
+        "required": [
+          "habit_id",
+          "day",
+          "state"
+        ],
+        "properties": {
+          "habit_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckinState"
+          },
+          "amount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "minimum": 0
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "CheckinState": {
         "type": "string",
@@ -3723,6 +4628,117 @@
                 "$ref": "#/components/schemas/When",
                 "description": "With `series_id`: the original start of the occurrence this event\nreplaces. Delete the override to bring the original back."
               }
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Your own properties."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateHabit": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Defaults to the project's space, else your personal space."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "\"On certain days\" (an RRULE). A new habit with no schedule is\ndaily. Clear it (`null`) when switching to `times`."
+          },
+          "times": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "1–7 a week, 1–31 a month; with `period`.",
+            "minimum": 0
+          },
+          "period": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Period"
+              }
+            ]
+          },
+          "goal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "1–1000000.",
+            "minimum": 0
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "starts_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Default: today (send the user's today)."
+          },
+          "archived": {
+            "type": [
+              "boolean",
+              "null"
             ]
           },
           "tags": {
@@ -4126,6 +5142,59 @@
           }
         }
       },
+      "DueHabit": {
+        "type": "object",
+        "required": [
+          "habit"
+        ],
+        "properties": {
+          "habit": {
+            "$ref": "#/components/schemas/Habit"
+          },
+          "checkin": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CheckinView",
+                "description": "That day's check-in, if any (a habit done today still shows)."
+              }
+            ]
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Progress",
+                "description": "For \"times per period\" habits."
+              }
+            ]
+          }
+        }
+      },
+      "DueList": {
+        "type": "object",
+        "required": [
+          "day",
+          "items"
+        ],
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DueHabit"
+            },
+            "description": "By title."
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "Shape of every error response.",
@@ -4399,20 +5468,250 @@
         },
         "additionalProperties": false
       },
+      "Habit": {
+        "type": "object",
+        "description": "Something to do regularly, tracked day by day with check-ins.",
+        "required": [
+          "id",
+          "space_id",
+          "title",
+          "starts_on",
+          "archived",
+          "tags",
+          "extra",
+          "updated_at",
+          "etag"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "space_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The space it lives in (see `GET /me`)."
+          },
+          "title": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "\"On certain days\": an iCalendar RRULE, e.g.\n`FREQ=WEEKLY;BYDAY=MO,WE,FR`. `null` when `times` is set."
+          },
+          "times": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "\"`times` per `period`\" (e.g. 3 a week), on any days. `null` when\n`repeat` is set.",
+            "minimum": 0
+          },
+          "period": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Period"
+              }
+            ]
+          },
+          "goal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "An amount per day (e.g. 8); a day is done when a check-in reaches\nit. `null`: simply done or not.",
+            "minimum": 0
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The goal's unit, e.g. `glasses`."
+          },
+          "starts_on": {
+            "type": "string",
+            "format": "date",
+            "description": "The first day it counts."
+          },
+          "archived": {
+            "type": "boolean",
+            "description": "Paused or finished: kept with its history, never due."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": "object",
+            "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
+          },
+          "created": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/When"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "etag": {
+            "type": "string",
+            "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+          }
+        }
+      },
+      "HabitPatch": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "space_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Move it, with everything under it, to another of your spaces.\nNeeds a role that can delete in its current space (moving out\nremoves it for the others there). Something inside a project or\nunder a task moves with it, unless this change also sets\n`project_id`/`parent_id` to null."
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown; replaces the whole body."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repeat": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "\"On certain days\" (an RRULE). A new habit with no schedule is\ndaily. Clear it (`null`) when switching to `times`."
+          },
+          "times": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "1–7 a week, 1–31 a month; with `period`.",
+            "minimum": 0
+          },
+          "period": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Period"
+              }
+            ]
+          },
+          "goal": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "1–1000000.",
+            "minimum": 0
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "starts_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Default: today (send the user's today)."
+          },
+          "archived": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "extra": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Merged key by key; `null` removes a key."
+          }
+        },
+        "additionalProperties": false
+      },
       "Hlc": {
         "type": "string",
         "description": "Hybrid logical clock: `<unix ms, 16 digits>-<counter, 4 digits>-<node id>`. Compares as text. Make one per edit with your device id as node; after each sync, advance your clock past the server's `clock`.",
         "examples": [
           "0001764720000000-0000-phone"
-        ]
-      },
-      "Kind": {
-        "type": "string",
-        "enum": [
-          "project",
-          "task",
-          "event",
-          "note"
         ]
       },
       "LoginRequest": {
@@ -4796,6 +6095,153 @@
                       "description": "The original start of this occurrence: on an override, the one it\nreplaces; on an entry of an expanded series, which occurrence it\nis. `null` for a plain event or a series as stored."
                     }
                   ]
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "extra": {
+                  "type": "object",
+                  "description": "Your own properties (e.g. extra frontmatter from your files),\nkept as-is."
+                },
+                "created": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/When"
+                    }
+                  ]
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "etag": {
+                  "type": "string",
+                  "description": "Changes on every write. Send it back as `If-Match` so you never\noverwrite an edit you haven't seen."
+                },
+                "body": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The Markdown body. Included for single items, and in lists\nwith `include=body`."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to get the next page; `null` on the last page."
+          }
+        }
+      },
+      "Page_Habit": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "Something to do regularly, tracked day by day with check-ins.",
+              "required": [
+                "id",
+                "space_id",
+                "title",
+                "starts_on",
+                "archived",
+                "tags",
+                "extra",
+                "updated_at",
+                "etag"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "space_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "The space it lives in (see `GET /me`)."
+                },
+                "title": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid"
+                },
+                "section": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "repeat": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "\"On certain days\": an iCalendar RRULE, e.g.\n`FREQ=WEEKLY;BYDAY=MO,WE,FR`. `null` when `times` is set."
+                },
+                "times": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "u-int32",
+                  "description": "\"`times` per `period`\" (e.g. 3 a week), on any days. `null` when\n`repeat` is set.",
+                  "minimum": 0
+                },
+                "period": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Period"
+                    }
+                  ]
+                },
+                "goal": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "u-int32",
+                  "description": "An amount per day (e.g. 8); a day is done when a check-in reaches\nit. `null`: simply done or not.",
+                  "minimum": 0
+                },
+                "unit": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The goal's unit, e.g. `glasses`."
+                },
+                "starts_on": {
+                  "type": "string",
+                  "format": "date",
+                  "description": "The first day it counts."
+                },
+                "archived": {
+                  "type": "boolean",
+                  "description": "Paused or finished: kept with its history, never due."
                 },
                 "tags": {
                   "type": "array",
@@ -5229,6 +6675,13 @@
           }
         }
       },
+      "Period": {
+        "type": "string",
+        "enum": [
+          "week",
+          "month"
+        ]
+      },
       "Priority": {
         "type": "string",
         "enum": [
@@ -5237,6 +6690,27 @@
           "high",
           "urgent"
         ]
+      },
+      "Progress": {
+        "type": "object",
+        "description": "A \"times per period\" habit's progress in the period.",
+        "required": [
+          "done",
+          "target"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "u-int32",
+            "minimum": 0
+          },
+          "target": {
+            "type": "integer",
+            "format": "u-int32",
+            "description": "`times`, lowered by skipped days (and a late first day).",
+            "minimum": 0
+          }
+        }
       },
       "Project": {
         "type": "object",
@@ -5478,12 +6952,13 @@
             "$ref": "#/components/schemas/MutationOp"
           },
           "kind": {
-            "$ref": "#/components/schemas/Kind"
+            "$ref": "#/components/schemas/SyncKind",
+            "description": "An item kind, or `checkin` (habits; see `CheckinFields`)."
           },
           "item_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Generated on the device for creates (UUIDv7)."
+            "description": "Generated on the device for creates (UUIDv7). For a check-in, its id."
           },
           "at": {
             "$ref": "#/components/schemas/Hlc",
@@ -5680,6 +7155,36 @@
           }
         }
       },
+      "SetCheckin": {
+        "type": "object",
+        "description": "What to record for a day.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/CheckinState",
+            "description": "`done`, or `skipped`: a rest day (sick, travelling) that doesn't break\nthe streak."
+          },
+          "amount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "u-int32",
+            "description": "Towards the goal, e.g. 6 (glasses). With a goal, a day is done when\nthis reaches it; `done` without an amount counts as done.",
+            "minimum": 0
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "At most 1000 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "SettingsPatch": {
         "type": "object",
         "description": "A change to your settings: absent = keep, `null` = back to the default.",
@@ -5701,6 +7206,17 @@
               "null"
             ],
             "description": "IANA name, e.g. `Europe/Berlin`; `null` clears it."
+          },
+          "week_start": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WeekStart",
+                "description": "`monday` or `sunday`; `null` resets it to `monday`."
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -5740,6 +7256,7 @@
         "description": "Your settings, the same on every device.",
         "required": [
           "theme",
+          "week_start",
           "etag"
         ],
         "properties": {
@@ -5752,6 +7269,10 @@
               "null"
             ],
             "description": "IANA name, e.g. `Europe/Berlin`; `null` when not set. Lists and\nfilters use it when a request has no `tz`."
+          },
+          "week_start": {
+            "$ref": "#/components/schemas/WeekStart",
+            "description": "The first day of the week: for \"times a week\" habits and week views."
           },
           "updated_at": {
             "type": [
@@ -5861,12 +7382,81 @@
           }
         }
       },
+      "Stats": {
+        "type": "object",
+        "required": [
+          "current_streak",
+          "longest_streak",
+          "streak_unit",
+          "done",
+          "partial",
+          "skipped",
+          "missed"
+        ],
+        "properties": {
+          "current_streak": {
+            "type": "integer",
+            "format": "u-int32",
+            "description": "Due days (or periods) done in a row, up to today. 0 when archived.",
+            "minimum": 0
+          },
+          "longest_streak": {
+            "type": "integer",
+            "format": "u-int32",
+            "description": "The longest run ever.",
+            "minimum": 0
+          },
+          "streak_unit": {
+            "$ref": "#/components/schemas/StreakUnit",
+            "description": "`day` for \"on certain days\" habits; `week`/`month` for \"times per\nperiod\" ones."
+          },
+          "done": {
+            "type": "integer",
+            "format": "u-int32",
+            "description": "In the range: days done, done short of the goal, and skipped.",
+            "minimum": 0
+          },
+          "partial": {
+            "type": "integer",
+            "format": "u-int32",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "u-int32",
+            "minimum": 0
+          },
+          "missed": {
+            "type": "integer",
+            "format": "u-int32",
+            "description": "In the range: due days (or periods) that weren't done. Today (the\ncurrent period) only counts once it's done.",
+            "minimum": 0
+          },
+          "rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "done ÷ (done + missed), in `streak_unit`s; `null` when nothing was due."
+          }
+        }
+      },
       "Status": {
         "type": "string",
         "enum": [
           "todo",
           "done",
           "cancelled"
+        ]
+      },
+      "StreakUnit": {
+        "type": "string",
+        "description": "What a streak counts.",
+        "enum": [
+          "day",
+          "week",
+          "month"
         ]
       },
       "SyncEvent": {
@@ -5899,12 +7489,13 @@
       },
       "SyncKind": {
         "type": "string",
-        "description": "What a sync entry is: one of the four kinds of item, or a check-in.",
+        "description": "What a sync entry is: one of the five kinds of item, or a check-in.",
         "enum": [
           "project",
           "task",
           "event",
           "note",
+          "habit",
           "checkin"
         ]
       },
@@ -6295,6 +7886,14 @@
           }
         }
       },
+      "WeekStart": {
+        "type": "string",
+        "description": "The first day of the week: for \"times a week\" habits and week views.",
+        "enum": [
+          "monday",
+          "sunday"
+        ]
+      },
       "When": {
         "type": "string",
         "description": "A date (`2026-12-05`), a floating local time (`2026-12-05T09:00`) or an exact instant (`2026-12-05T09:00:00Z`, `2026-12-05T09:00:00+01:00`).",
@@ -6344,6 +7943,10 @@
     {
       "name": "notes",
       "description": "Notes: documents, alone or in a project"
+    },
+    {
+      "name": "habits",
+      "description": "Habits: a schedule, daily check-ins, streaks"
     },
     {
       "name": "search",

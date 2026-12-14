@@ -68,7 +68,7 @@ pub enum Include {
 
 /// The time zone for dates: `tz` if given, else the user's `timezone`
 /// setting, else UTC.
-async fn user_tz(state: &AppState, auth: &AuthUser, tz: Option<&str>) -> ApiResult<TimeZone> {
+pub(super) async fn user_tz(state: &AppState, auth: &AuthUser, tz: Option<&str>) -> ApiResult<TimeZone> {
     match tz {
         Some(name) => parse_tz(name),
         None => {
@@ -237,6 +237,7 @@ pub async fn list_tasks(
         date_from: q.date_from,
         date_to: q.date_to,
         with_body: q.include == Some(Include::Body),
+        ..Filter::default()
     };
     let mut items = state.content.list(&filter).await?;
     if q.date_from.is_some() || q.date_to.is_some() {
@@ -364,5 +365,51 @@ pub async fn list_notes(
         NoteSort::Title => dates::sort_by_title(&mut items),
         NoteSort::Updated => dates::sort_by_updated(&mut items),
     }
+    Ok(Json(paginate(build_all(items), q.limit, q.cursor.as_deref())?))
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct HabitQuery {
+    space_id: Option<String>,
+    /// A project id, or `none` for habits without a project.
+    project_id: Option<String>,
+    /// A section name, or `none`.
+    section: Option<String>,
+    tag: Option<String>,
+    /// `false`: active habits only; `true`: archived ones. Default: both.
+    archived: Option<bool>,
+    include: Option<Include>,
+    /// 1–500; default 100.
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// List habits, by title.
+#[utoipa::path(get, path = "/habits", tag = "habits", operation_id = "listHabits",
+    security(("token" = [])), params(HabitQuery),
+    responses(
+        (status = 200, body = Page<Habit>),
+        (status = 400, description = "Invalid request", body = ErrorBody),
+        (status = 401, description = "Missing or invalid token", body = ErrorBody),
+    ))]
+pub async fn list_habits(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Query(q): Query<HabitQuery>,
+) -> ApiResult<Json<Page<Habit>>> {
+    let spaces = scoped_spaces(&state, &auth, q.space_id.as_deref()).await?;
+    let filter = Filter {
+        spaces,
+        kind: Some(Kind::Habit),
+        project: id_or_none(q.project_id.as_deref(), "project_id")?,
+        section: name_or_none(q.section),
+        tag: clean_tag(q.tag),
+        archived: q.archived,
+        with_body: q.include == Some(Include::Body),
+        ..Filter::default()
+    };
+    let mut items = state.content.list(&filter).await?;
+    dates::sort_by_title(&mut items);
     Ok(Json(paginate(build_all(items), q.limit, q.cursor.as_deref())?))
 }

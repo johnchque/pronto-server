@@ -10,11 +10,13 @@
 //! checks an operation makes (parents, projects, cycles) hold while it runs.
 
 pub mod dates;
+pub mod habits;
 pub mod hlc;
 pub mod patch;
 pub mod repeat;
 pub mod settings;
 pub mod store;
+pub mod streaks;
 pub mod sync;
 pub mod transfer;
 
@@ -23,7 +25,7 @@ use serde_json::{Map, Value};
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
-use crate::model::{Kind, Priority, RepeatFrom, Status, When};
+use crate::model::{Kind, Period, Priority, RepeatFrom, Status, When};
 
 use crate::model::recurrence::Rule;
 use hlc::{Clock, Hlc};
@@ -66,6 +68,17 @@ pub struct Item {
     pub skip: Vec<When>,
     /// Events: the series this event overrides one occurrence of.
     pub series_id: Option<Uuid>,
+    /// Habits ("3 times a week"): how many times per `period`. Otherwise a
+    /// habit's schedule is `repeat`.
+    pub times: Option<u32>,
+    pub period: Option<Period>,
+    /// Habits: an amount per day ("8 glasses"), and its unit.
+    pub goal: Option<u32>,
+    pub unit: Option<String>,
+    /// Habits: the first day it counts.
+    pub starts_on: Option<Date>,
+    /// Habits: paused or finished; kept with its history, not due.
+    pub archived: bool,
     pub section: Option<String>,
     pub color: Option<String>,
     /// Projects: the order of their sections.
@@ -107,6 +120,12 @@ impl Item {
             occurrence: None,
             skip: Vec::new(),
             series_id: None,
+            times: None,
+            period: None,
+            goal: None,
+            unit: None,
+            starts_on: None,
+            archived: false,
             section: None,
             color: None,
             sections: Vec::new(),
@@ -118,6 +137,43 @@ impl Item {
             body: Some(String::new()),
         }
     }
+}
+
+/// The shape of a habit, after a patch was applied: exactly one schedule
+/// (`repeat`, or `times` per `period`; a new habit without one is daily), a
+/// first day (default: today, UTC; apps send the user's), a unit only with a
+/// goal.
+fn habit_rules(item: &mut Item, creating: bool) -> Result<()> {
+    if item.kind != Kind::Habit {
+        return Ok(());
+    }
+    let invalid = |message: &str| Err(ContentError::invalid("invalid_habit", message.to_owned()));
+    if item.times.is_some() != item.period.is_some() {
+        return invalid("`times` and `period` go together: e.g. `times: 3, period: week`.");
+    }
+    match (item.repeat.is_some(), item.times.is_some()) {
+        (true, true) => {
+            return invalid("A habit has one schedule: `repeat`, or `times` per `period`. Clear the other.");
+        }
+        (false, false) if creating => item.repeat = Some("FREQ=DAILY".into()),
+        (false, false) => return invalid("A habit needs a schedule: `repeat`, or `times` per `period`."),
+        _ => {}
+    }
+    if item.period == Some(Period::Week) && item.times.is_some_and(|t| t > 7) {
+        return invalid("At most 7 times a week.");
+    }
+    if item.goal.is_none() {
+        item.unit = None;
+    }
+    if item.starts_on.is_none() {
+        item.starts_on = Some(today_utc());
+    }
+    Ok(())
+}
+
+/// Today in UTC.
+fn today_utc() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
 /// What [`Content::import_item`] did.
@@ -252,6 +308,7 @@ impl Content {
         if let Some(series) = patch.series_id {
             self.attach_override(&mut item, series, patch.occurrence).await?;
         }
+        habit_rules(&mut item, true)?;
         let checkin = self.repeat_rules(&mut item, &patch, at, None, true).await?;
         let item = self.store.save(&item, FIELDS, at, checkin.as_slice()).await?;
         self.notify(Changed::Space(space_id));
@@ -481,6 +538,7 @@ impl Content {
         if item.kind == Kind::Event && item.start.is_none() {
             return Err(ContentError::invalid("start_required", "Events need a `start`."));
         }
+        habit_rules(&mut item, false)?;
         let checkin = self.repeat_rules(&mut item, &patch, at, by, false).await?;
         let mut fields = patch.fields();
         if checkin.is_some() {
@@ -526,7 +584,7 @@ impl Content {
     /// Store `item` as it is (an import): overwrite the row if this id is
     /// already in the same space. Not for ids that were deleted or that belong
     /// to another space. Stamps every field with the server clock.
-    pub async fn import_item(&self, item: &Item, checkins: &[(Date, CheckinState)]) -> Result<Imported> {
+    pub async fn import_item(&self, item: &Item, checkins: &[transfer::DayRecord]) -> Result<Imported> {
         let _guard = self.write_lock.lock().await;
         if self.store.is_deleted(item.id).await? {
             return Ok(Imported::Deleted);
@@ -538,13 +596,13 @@ impl Content {
         let at = self.clock.now();
         let checkins: Vec<Checkin> = checkins
             .iter()
-            .map(|&(day, state)| Checkin {
-                id: Checkin::id_for(item.id, day),
+            .map(|(day, state, amount, note)| Checkin {
+                id: Checkin::id_for(item.id, *day),
                 item_id: item.id,
-                day,
-                state,
-                amount: None,
-                note: None,
+                day: *day,
+                state: *state,
+                amount: *amount,
+                note: note.clone(),
                 by_user: None,
                 at: item.updated_at,
                 clock: at.to_string(),

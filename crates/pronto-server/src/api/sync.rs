@@ -30,9 +30,10 @@ use crate::accounts::{self, SpaceAccess};
 use crate::api::account::{SettingsPatch, SettingsView};
 use crate::auth::AuthUser;
 use crate::content::Changed;
+use crate::content::habits::{CheckinChange, CheckinMutation};
 use crate::content::hlc::Hlc;
 use crate::content::patch::ItemPatch;
-use crate::content::store::Entity;
+use crate::content::store::{Checkin, CheckinState, Entity};
 use crate::content::sync::Synced;
 use crate::content::sync::{Mutation, Op, Status};
 use crate::error::{ApiError, ApiResult};
@@ -93,15 +94,43 @@ pub struct PullQuery {
     limit: Option<u32>,
 }
 
-/// What a sync entry is: one of the four kinds of item, or a check-in.
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+/// What a sync entry is: one of the five kinds of item, or a check-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncKind {
     Project,
     Task,
     Event,
     Note,
+    Habit,
     Checkin,
+}
+
+impl SyncKind {
+    fn item_kind(self) -> Option<Kind> {
+        Some(match self {
+            SyncKind::Project => Kind::Project,
+            SyncKind::Task => Kind::Task,
+            SyncKind::Event => Kind::Event,
+            SyncKind::Note => Kind::Note,
+            SyncKind::Habit => Kind::Habit,
+            SyncKind::Checkin => return None,
+        })
+    }
+}
+
+/// The `fields` of a check-in mutation (`kind: checkin`, `op: update`);
+/// `item_id` is the check-in's id, a UUIDv5 of `{habit_id}/{day}` in the
+/// namespace `1c4e7b2a-9f30-4d61-8a5e-0b7c2d94e613`. Deletes need no fields.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckinFields {
+    pub habit_id: Uuid,
+    #[schema(value_type = String, format = Date)]
+    pub day: jiff::civil::Date,
+    pub state: CheckinState,
+    pub amount: Option<u32>,
+    pub note: Option<String>,
 }
 
 impl From<Entity> for SyncKind {
@@ -111,6 +140,7 @@ impl From<Entity> for SyncKind {
             Entity::Item(Kind::Task) => SyncKind::Task,
             Entity::Item(Kind::Event) => SyncKind::Event,
             Entity::Item(Kind::Note) => SyncKind::Note,
+            Entity::Item(Kind::Habit) => SyncKind::Habit,
             Entity::Checkin => SyncKind::Checkin,
         }
     }
@@ -252,8 +282,9 @@ pub struct PushMutation {
     /// `last_mutation_id` are skipped as already applied.
     pub id: i64,
     pub op: MutationOp,
-    pub kind: Kind,
-    /// Generated on the device for creates (UUIDv7).
+    /// An item kind, or `checkin` (habits; see `CheckinFields`).
+    pub kind: SyncKind,
+    /// Generated on the device for creates (UUIDv7). For a check-in, its id.
     pub item_id: Uuid,
     /// When the edit was made.
     pub at: Hlc,
@@ -359,7 +390,7 @@ pub async fn push(
     let mut results = Vec::with_capacity(req.mutations.len());
     for raw in req.mutations {
         let id = raw.id;
-        let result = match to_mutation(&state, &spaces, raw).await {
+        let result = match to_mutation(&state, &spaces, auth.user.id, raw).await {
             Err(error) => MutationResult {
                 id,
                 status: MutationStatus::Rejected,
@@ -368,8 +399,14 @@ pub async fn push(
                 error: Some(error.into_detail()),
             },
             Ok(m) => {
-                let outcome =
-                    state.content.apply_mutation(auth.user.id, auth.device_id, &device_name, &space_ids, m).await?;
+                let outcome = match m {
+                    Pushed::Item(m) => {
+                        state.content.apply_mutation(auth.user.id, auth.device_id, &device_name, &space_ids, *m).await?
+                    }
+                    Pushed::Checkin(m) => {
+                        state.content.apply_checkin_mutation(auth.user.id, auth.device_id, &space_ids, m).await?
+                    }
+                };
                 MutationResult {
                     id,
                     status: match outcome.status {
@@ -391,7 +428,9 @@ pub async fn push(
     let settings = match req.settings {
         None => None,
         Some(change) => {
-            let wanted = usize::from(change.fields.theme.is_some()) + usize::from(change.fields.timezone.is_some());
+            let wanted = usize::from(change.fields.theme.is_some())
+                + usize::from(change.fields.timezone.is_some())
+                + usize::from(change.fields.week_start.is_some());
             Some(
                 match state.content.update_settings(auth.user.id, change.fields.into(), None, Some(&change.at)).await {
                     Ok(outcome) => SettingsResult {
@@ -421,12 +460,20 @@ pub async fn push(
     }))
 }
 
+enum Pushed {
+    Item(Box<Mutation>),
+    Checkin(CheckinMutation),
+}
+
 /// Validate a pushed mutation's fields with the kind's typed bodies, so
 /// sync accepts exactly what the REST endpoints accept.
-async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation) -> ApiResult<Mutation> {
+async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], user: Uuid, raw: PushMutation) -> ApiResult<Pushed> {
     if raw.id < 1 {
         return Err(ApiError::bad_request("invalid_mutation", "Mutation ids start at 1."));
     }
+    let Some(kind) = raw.kind.item_kind() else {
+        return to_checkin_mutation(state, spaces, user, raw).await.map(Pushed::Checkin);
+    };
     let fields = raw.fields.unwrap_or_default();
     let invalid = |e: serde_json::Error| ApiError::bad_request("invalid_body", e.to_string());
     let (space_id, patch) = match raw.op {
@@ -437,20 +484,22 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
                 fields.insert("space_id".into(), space_id.to_string().into());
             }
             let value = Value::Object(fields);
-            match raw.kind {
+            match kind {
                 Kind::Project => serde_json::from_value::<CreateProject>(value).map_err(invalid)?.into_parts(),
                 Kind::Task => serde_json::from_value::<CreateTask>(value).map_err(invalid)?.into_parts(),
                 Kind::Event => serde_json::from_value::<CreateEvent>(value).map_err(invalid)?.into_parts(),
                 Kind::Note => serde_json::from_value::<CreateNote>(value).map_err(invalid)?.into_parts(),
+                Kind::Habit => serde_json::from_value::<CreateHabit>(value).map_err(invalid)?.into_parts(),
             }
         }
         MutationOp::Update => {
             let value = Value::Object(fields);
-            let patch: ItemPatch = match raw.kind {
+            let patch: ItemPatch = match kind {
                 Kind::Project => serde_json::from_value::<ProjectPatch>(value).map_err(invalid)?.into(),
                 Kind::Task => serde_json::from_value::<TaskPatch>(value).map_err(invalid)?.into(),
                 Kind::Event => serde_json::from_value::<EventPatch>(value).map_err(invalid)?.into(),
                 Kind::Note => serde_json::from_value::<NotePatch>(value).map_err(invalid)?.into(),
+                Kind::Habit => serde_json::from_value::<HabitPatch>(value).map_err(invalid)?.into(),
             };
             (None, patch)
         }
@@ -475,20 +524,56 @@ async fn to_mutation(state: &AppState, spaces: &[SpaceAccess], raw: PushMutation
         _ => None,
     };
 
-    Ok(Mutation {
+    Ok(Pushed::Item(Box::new(Mutation {
         id: raw.id,
-        op: match raw.op {
-            MutationOp::Create => Op::Create,
-            MutationOp::Update => Op::Update,
-            MutationOp::Delete => Op::Delete,
-        },
-        kind: raw.kind,
+        op: op(raw.op),
+        kind,
         item_id: raw.item_id,
         at: raw.at,
         seen: raw.seen,
         space,
         patch,
-    })
+    })))
+}
+
+fn op(op: MutationOp) -> Op {
+    match op {
+        MutationOp::Create => Op::Create,
+        MutationOp::Update => Op::Update,
+        MutationOp::Delete => Op::Delete,
+    }
+}
+
+/// A pushed check-in: its fields, its id, and the role to remove it.
+async fn to_checkin_mutation(
+    state: &AppState,
+    spaces: &[SpaceAccess],
+    user: Uuid,
+    raw: PushMutation,
+) -> ApiResult<CheckinMutation> {
+    let target = match raw.op {
+        MutationOp::Delete => {
+            if let Some(existing) = state.content.checkin_by_id(raw.item_id).await?
+                && let Some(habit) = state.content.get(existing.item_id, false).await?
+                && spaces.iter().any(|s| s.id == habit.space_id)
+            {
+                super::habits::check_remove(spaces, habit.space_id, existing.by_user, user)?;
+            }
+            None
+        }
+        MutationOp::Create | MutationOp::Update => {
+            let f: CheckinFields = serde_json::from_value(Value::Object(raw.fields.unwrap_or_default()))
+                .map_err(|e| ApiError::bad_request("invalid_body", e.to_string()))?;
+            if Checkin::id_for(f.habit_id, f.day) != raw.item_id {
+                return Err(ApiError::bad_request(
+                    "invalid_mutation",
+                    "A check-in's `item_id` must be the UUIDv5 of `{habit_id}/{day}` (see `CheckinFields`).",
+                ));
+            }
+            Some((f.habit_id, f.day, CheckinChange { state: f.state, amount: f.amount, note: f.note }))
+        }
+    };
+    Ok(CheckinMutation { id: raw.id, op: op(raw.op), checkin_id: raw.item_id, target, at: raw.at })
 }
 
 // ---------- events ----------

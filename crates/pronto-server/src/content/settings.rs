@@ -1,4 +1,5 @@
-//! A user's settings (theme, time zone), synced across their devices.
+//! A user's settings (theme, time zone, first day of the week), synced
+//! across their devices.
 //!
 //! Settings merge like item fields: each one remembers when it was last
 //! written, and the latest edit wins, whichever device syncs first.
@@ -39,9 +40,40 @@ impl Theme {
     }
 }
 
+/// The first day of the week: for "times a week" habits and week views.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WeekStart {
+    /// ISO weeks.
+    #[default]
+    Monday,
+    Sunday,
+}
+
+impl WeekStart {
+    fn as_str(self) -> &'static str {
+        match self {
+            WeekStart::Monday => "monday",
+            WeekStart::Sunday => "sunday",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        if s == "sunday" { WeekStart::Sunday } else { WeekStart::Monday }
+    }
+
+    pub fn weekday(self) -> jiff::civil::Weekday {
+        match self {
+            WeekStart::Monday => jiff::civil::Weekday::Monday,
+            WeekStart::Sunday => jiff::civil::Weekday::Sunday,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub theme: Theme,
+    pub week_start: WeekStart,
     /// IANA name, e.g. `Europe/Berlin`. `None`: not set.
     pub timezone: Option<String>,
     /// Changes on every write; for `If-Match`.
@@ -56,9 +88,17 @@ pub struct Settings {
 impl Settings {
     fn from_row(row: Option<&SettingsRow>) -> Self {
         match row {
-            None => Settings { theme: Theme::System, timezone: None, etag: "0".into(), updated_at: None, seq: 0 },
+            None => Settings {
+                theme: Theme::System,
+                week_start: WeekStart::Monday,
+                timezone: None,
+                etag: "0".into(),
+                updated_at: None,
+                seq: 0,
+            },
             Some(r) => Settings {
                 theme: Theme::parse(&r.theme),
+                week_start: WeekStart::parse(&r.week_start),
                 timezone: r.timezone.clone(),
                 etag: r.version.to_string(),
                 updated_at: Some(r.updated_at),
@@ -76,6 +116,8 @@ pub struct SettingsPatch {
     pub theme: Nullable<Theme>,
     #[serde(default, deserialize_with = "nullable")]
     pub timezone: Nullable<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub week_start: Nullable<WeekStart>,
 }
 
 /// What a settings change did.
@@ -125,6 +167,8 @@ impl Content {
             timezone: None,
             theme_clock: None,
             timezone_clock: None,
+            week_start: WeekStart::Monday.as_str().into(),
+            week_start_clock: None,
             seq: 0,
             version: 0,
             updated_at: jiff::Timestamp::now(),
@@ -149,6 +193,15 @@ impl Content {
                 written = true;
             } else {
                 ignored.push("timezone");
+            }
+        }
+        if let Some(week_start) = patch.week_start {
+            if newer(&row.week_start_clock) {
+                row.week_start = week_start.unwrap_or_default().as_str().into();
+                row.week_start_clock = Some(at.to_string());
+                written = true;
+            } else {
+                ignored.push("week_start");
             }
         }
         if !written {

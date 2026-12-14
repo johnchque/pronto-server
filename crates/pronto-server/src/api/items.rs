@@ -275,6 +275,16 @@ member_endpoints!(
     ops = ("createEvent", "getEvent", "updateEvent", "deleteEvent")
 );
 member_endpoints!(
+    habits,
+    Habit,
+    CreateHabit,
+    HabitPatch,
+    tag = "habits",
+    collection = "/habits",
+    member = "/habits/{id}",
+    ops = ("createHabit", "getHabit", "updateHabit", "deleteHabit")
+);
+member_endpoints!(
     notes,
     Note,
     CreateNote,

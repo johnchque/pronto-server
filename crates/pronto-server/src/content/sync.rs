@@ -82,7 +82,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn status(status: Status) -> Self {
+    pub(super) fn status(status: Status) -> Self {
         Self { status, ignored: Vec::new(), conflict_copy: None, error: None }
     }
 }
