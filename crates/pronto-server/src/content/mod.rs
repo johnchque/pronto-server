@@ -446,7 +446,7 @@ impl Content {
             reopen(item);
             return Ok(Some(checkin));
         }
-        // Rules saved before M8 were barely checked: ask for a valid one.
+        // Rules saved before M12 were barely checked: ask for a valid one.
         let mut rule: Rule = rule_text.parse().map_err(|e| {
             ContentError::invalid(
                 "invalid_repeat",

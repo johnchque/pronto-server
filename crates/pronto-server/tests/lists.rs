@@ -1,4 +1,4 @@
-//! M3 + M4.6: list filters, sorting, pagination and search. Screens like
+//! M3 + M6: list filters, sorting, pagination and search. Screens like
 //! Today or a project page are built from these by the clients; the tests
 //! below show the queries they use.
 

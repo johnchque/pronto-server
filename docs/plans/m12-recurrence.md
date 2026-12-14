@@ -1,4 +1,4 @@
-# M8: Recurring tasks and events
+# M12: Recurring tasks and events
 
 **Status:** done (Dec 2026). Overrides from vault import aren't checked
 against their series (the API checks them).
@@ -8,7 +8,7 @@ against their series (the API checks them).
 - **Completing a repeating task advances the same task** to its next date,
   like Todoist. Each completion (or skip) is recorded as a **check-in**:
   `(item, day, state done/skipped, by_user, at)`. The same table holds habit
-  check-ins later (M8.5), so habits reuse both the engine and the history.
+  check-ins later (M13), so habits reuse both the engine and the history.
 - **Two ways to repeat a task:** on a fixed schedule (`repeat`, an RRULE;
   the default) or counted from completion (`repeat_from: completion`, e.g.
   `FREQ=DAILY;INTERVAL=3` = 3 days after it was last done; only `FREQ` and
@@ -17,7 +17,7 @@ against their series (the API checks them).
   occurrence in the range; a repeating **task** appears once, at its current
   date. `GET /tasks/{id}/occurrences?from=…&to=…` previews a task's next dates.
 - **RFC 5545 rules on jiff**, written for Pronto (the common Rust `rrule`
-  crate is built on chrono, which was removed in M6.6). Supported: `FREQ`
+  crate is built on chrono, which was removed in M10). Supported: `FREQ`
   (DAILY, WEEKLY, MONTHLY, YEARLY), `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`
   (with ordinals like `2MO`, `-1FR` for monthly and yearly), `BYMONTHDAY`
   (also negative), `BYMONTH`, `WKST`. Others are rejected (`invalid_repeat`).
@@ -63,8 +63,8 @@ against their series (the API checks them).
 - Table `checkins (id, item_id, day, state, amount, note, by_user, at,
   clock)`, one per item and day; `id` is a UUIDv5 of `(item_id, day)`.
 - Synced through the change log (`kind = checkin`): pulls carry a
-  `checkins` list. In M8 only the server writes them (by completing); habits
-  (M8.5) add writing them directly. Deleting an item deletes its check-ins;
+  `checkins` list. In M12 only the server writes them (by completing); habits
+  (M13) add writing them directly. Deleting an item deletes its check-ins;
   devices drop them with the item. Moving an item moves its check-ins.
 - `GET /tasks/{id}/checkins?from=…&to=…` for history.
 

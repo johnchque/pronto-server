@@ -1,4 +1,4 @@
-//! M7: shared spaces, members and roles, and moving projects between spaces.
+//! M11: shared spaces, members and roles, and moving projects between spaces.
 
 mod common;
 

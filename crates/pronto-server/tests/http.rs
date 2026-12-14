@@ -1,4 +1,4 @@
-//! M4.5: edit conflicts (ETag / If-Match) and cross-cutting HTTP behaviour.
+//! M5: edit conflicts (ETag / If-Match) and cross-cutting HTTP behaviour.
 
 mod common;
 

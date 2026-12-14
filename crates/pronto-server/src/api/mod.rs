@@ -224,7 +224,7 @@ fn with_http_layers(app: Router) -> Router {
                 .on_response(DefaultOnResponse::new().level(Level::INFO).latency_unit(LatencyUnit::Millis)),
         )
         .layer(PropagateRequestIdLayer::new(request_id))
-        // Note for M5: long-lived streams (SSE) must be exempt from this.
+        // Note for M7: long-lived streams (SSE) must be exempt from this.
         .layer(TimeoutLayer::with_status_code(StatusCode::SERVICE_UNAVAILABLE, REQUEST_TIMEOUT))
         .layer(CompressionLayer::new())
         .layer(SetResponseHeaderLayer::if_not_present(

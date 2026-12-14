@@ -3,7 +3,7 @@
 How Pronto data looks as Markdown files: in the apps' local copies (the Mac
 and Android apps keep a vault on the device) and in `pronto export` /
 `pronto import`. The server itself stores everything in its database and has
-no files (since M6.5).
+no files (since M9).
 
 This document is the contract for every app that keeps files, so a vault
 written by one app reads correctly in another, and in a text editor. The

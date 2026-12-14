@@ -1,4 +1,4 @@
-# 0001: The server stores data in a database (M6.5)
+# 0001: The server stores data in a database (M9)
 
 **Status:** accepted and done (5 Dec 2026). This is a decision record: it
 explains why and how the change was made, and is kept as it was. Where later
@@ -16,12 +16,12 @@ Until now the server kept a Markdown vault as the source of truth, with
 names, folders, atomic writes, `.trash`, re-reading files before every write
 and reconciling on start, and it needed a persistent disk for the files.
 
-From M6.5 on, **files live on the devices; the server is a database that keeps
+From M9 on, **files live on the devices; the server is a database that keeps
 every device in sync.**
 
 ```text
  Android phone ─┐                          ┌─ Android tablet
- (Markdown files)│  push/pull (M5 protocol) │ (Markdown files)
+ (Markdown files)│  push/pull (M7 protocol) │ (Markdown files)
                  ├──────►  Pronto server  ◄─┤
  Mac app ───────┘     rules + merging       └─ Web app
  (Markdown vault)     Postgres (rows)          (browser storage)
@@ -37,7 +37,7 @@ every device in sync.**
   rule: list filters and time zones, search, per-field merging, conflict
   copies, permissions.
 - **Data travels as data.** Devices exchange the same mutations and items as
-  in M5; each device writes its own files from them. The server doesn't
+  in M7; each device writes its own files from them. The server doesn't
   know about file names or folders.
 - **Ids and timestamps are made on the device.** Every item gets a UUID (v7)
   when it's created, and every edit gets a timestamp (HLC), even before a
@@ -79,7 +79,7 @@ These come from the research notes below.
 | Deleted items | Markers keep the item id, space, kind and sequence number. The server stores the **oldest sequence it still has history for**. A cursor older than that gets `reset: true` (a full sync), the same way an epoch change does today. That's the usual practice: pick a maximum offline age, and devices away longer resync fully. |
 | Encryption at rest | Community Postgres has **no built-in transparent encryption** (TDE). It comes from the layer below: managed databases (Aiven etc.) encrypt their storage by default; on a VPS, an encrypted disk (LUKS) or the provider's encrypted volumes. Backups are encrypted (e.g. `age`) before they leave the machine. No column-level encryption (pgcrypto): the server needs the key anyway, and encrypted bodies couldn't be searched. Third-party TDE (Percona `pg_tde`) is possible for self-hosters but not required. |
 | Connections | `PRONTO_DATABASE_URL` with TLS (`sslmode=verify-full`) for managed databases, which also require SCRAM logins (MD5 passwords are deprecated). A small pool, configurable with `PRONTO_DATABASE_MAX_CONNECTIONS` (default 5), because free plans allow few connections. |
-| Live updates | `/sync/events` keeps its in-process notifications. If several server instances ever run, they switch to Postgres `LISTEN`/`NOTIFY`. Not part of M6.5. |
+| Live updates | `/sync/events` keeps its in-process notifications. If several server instances ever run, they switch to Postgres `LISTEN`/`NOTIFY`. Not part of M9. |
 
 ## What changes for apps
 
@@ -93,7 +93,7 @@ These come from the research notes below.
 
 Each of these gets an entry under *Changes* in [CLIENT_GUIDE.md](../CLIENT_GUIDE.md).
 
-## What sharing (M7) gets from this
+## What sharing (M11) gets from this
 
 - Moving a project into a shared space changes the space on its rows,
   instead of moving folders on disk.
@@ -101,7 +101,7 @@ Each of these gets an entry under *Changes* in [CLIENT_GUIDE.md](../CLIENT_GUIDE
 - Losing access already works: the sync cursor holds a fingerprint of the
   spaces a user can see, so the next pull resets and the app removes that
   space's local files.
-- Still to decide in M7: who may invite and remove people, and whether
+- Still to decide in M11: who may invite and remove people, and whether
   members can delete or only edit.
 
 ## Phases
@@ -203,7 +203,7 @@ real binary and through `docker compose run`. Notes:
 - Import never writes to the vault. Files without an `id`, and copies that
   share one, get a UUIDv5 of their path, so a second import updates the same
   items (this replaced "write the id back into the file").
-- All top-level folders go into the user's personal space until M7.
+- All top-level folders go into the user's personal space until M11.
 - Properties that don't apply to the kind (e.g. `due` on a note) are kept in
   `extra` with a note in the report, instead of being dropped.
 - Skipped, with a reason: unparseable files, events without `start`, ids that

@@ -487,13 +487,13 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 
 ## 8. Not there yet
 
-- **Reminders** (M9) and **attachments** (M10).
+- **Reminders** (M16) and **attachments** (M17).
 
 ## Changes
 
 Newest first. Server work that changes anything above must add an entry.
 
-- **M8.5 (habits):**
+- **M13 (habits):**
   - A fifth kind, `habit`, at `/habits` (and in search, sync and `AnyItem`
     with `kind: habit`).
   - Check-ins: `GET /habits/{id}/checkins`, `PUT`/`DELETE
@@ -504,7 +504,7 @@ Newest first. Server work that changes anything above must add an entry.
   - New error codes: `invalid_habit`, `invalid_checkin`,
     `checkin_in_future`.
 
-- **M8 (recurrence):**
+- **M12 (recurrence):**
   - `repeat` is validated (`invalid_repeat`) and stored in canonical form.
     A repeating task needs a date (`repeat_needs_date`).
   - Tasks: `repeat_from`, `occurrence`. Completing or skipping a repeating
@@ -517,7 +517,7 @@ Newest first. Server work that changes anything above must add an entry.
   - New error codes: `invalid_override`, `occurrence_needs_status`,
     `not_repeating`, `repeat_needs_date`.
 
-- **M7 (sharing):**
+- **M11 (sharing):**
   - Shared spaces: `POST/GET/PATCH/DELETE /spaces`, members with
     `POST/PATCH/DELETE /spaces/{id}/members`.
   - `role` in `GET /me` is now `owner`, `editor` or `contributor` (was
@@ -531,7 +531,7 @@ Newest first. Server work that changes anything above must add an entry.
   - Events: `{"spaces": true}` when your spaces change.
   - New error codes: `owner_only`, `delete_not_allowed`, `unknown_user`,
     `already_member`, `last_owner`, `personal_space`, `move_with_parent`.
-- **M6.6 (hardening):**
+- **M10 (hardening):**
   - Login, signup and password changes can answer `503 busy` with
     `Retry-After` when the server is flooded with logins: wait and retry.
   - The spec declares `kind` as the discriminator of `AnyItem` (search and
@@ -549,11 +549,11 @@ Newest first. Server work that changes anything above must add an entry.
   fewer mutations at once. The event payload is now in the spec as
   `SyncEvent`. The guide spells out that the first signup works while
   signup is `closed`.
-- **M6.5 phase 4 (settings):** `GET`/`PATCH /me/settings` (`theme`,
+- **M9 phase 4 (settings):** `GET`/`PATCH /me/settings` (`theme`,
   `timezone`); `settings` in pulls (when changed, and on full syncs) and in
   pushes; `{"settings": true}` events. Lists without `tz` use the
   `timezone` setting instead of UTC.
-- **M6.5 phase 2 (no files on the server):**
+- **M9 phase 2 (no files on the server):**
   - `path` is gone from every item: the server has no files, and your app
     decides where its own files go (see VAULT_FORMAT.md for the layout).
   - Spaces have no `folder` any more (`GET /me`).
@@ -566,13 +566,13 @@ Newest first. Server work that changes anything above must add an entry.
     delete-marker retention (`PRONTO_TOMBSTONE_DAYS`, 180 by default).
   - The database schema changed: sign up again on a fresh database, and
     devices do a full sync.
-- **M6.5 phase 1 (Postgres):** user, device and space ids are typed as
+- **M9 phase 1 (Postgres):** user, device and space ids are typed as
   UUIDs in the spec (same strings as before). Search snippets may leave out
   punctuation at the edges of the excerpt.
-- **After M6:** tasks have `duration_minutes` (optional; in files
+- **After M8:** tasks have `duration_minutes` (optional; in files
   `duration: 1h30m`). The index schema changed, so devices get one
   `reset: true` pull after upgrading.
-- **M5:** added `/sync` (pull, push, events).
-- **M4.6:** `/items` and `/views` replaced by `/projects`, `/tasks`,
+- **M7:** added `/sync` (pull, push, events).
+- **M6:** `/items` and `/views` replaced by `/projects`, `/tasks`,
   `/events`, `/notes`; lists return `{items, next_cursor}`.
-- **M4.5:** `etag`, `ETag`/`If-Match`/`If-None-Match`, `x-request-id`.
+- **M5:** `etag`, `ETag`/`If-Match`/`If-None-Match`, `x-request-id`.

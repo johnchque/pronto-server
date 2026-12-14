@@ -179,7 +179,7 @@ Updates upgrade the database by themselves: new migrations run on start,
 keeping your data. Take a backup first (`deploy/backup.sh`, or your
 provider's), as with any upgrade.
 
-If a server built before the move to numbered migrations (M7) refuses to
+If a server built before the move to numbered migrations (M11) refuses to
 start with a migration error, its database was created by an older version
 of the first schema file. Then: `pronto export ./before-upgrade` with the old
 version, drop and recreate the database, start the new version, sign up

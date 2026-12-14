@@ -176,7 +176,7 @@ docker compose run --rm --user "$(id -u):$(id -g)" -v ./backup:/backup pronto ex
   (and copies sharing one) get an id derived from their path, so importing
   the same folder again updates those items instead of duplicating them.
 - Each top-level folder of the vault is read as a space; until shared spaces
-  exist (M7) they all go into the user's personal space.
+  exist (M11) they all go into the user's personal space.
 - Files that can't be imported (broken YAML, an event without `start`, an id
   that was deleted or belongs to someone else) are listed and skipped.
   Properties that don't apply to an item's kind are kept in `extra`.

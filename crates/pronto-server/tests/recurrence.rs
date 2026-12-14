@@ -1,4 +1,4 @@
-//! M8: repeating tasks and events.
+//! M12: repeating tasks and events.
 
 mod common;
 

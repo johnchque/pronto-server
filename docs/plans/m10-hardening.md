@@ -1,4 +1,4 @@
-# M6.6: Hardening after the architecture review
+# M10: Hardening after the architecture review
 
 **Status:** A1, A2, A4, A5, A6, A7 and B2 done (5 Dec 2026). A3 and B1
 open. Items are ticked off here as they land.
@@ -201,7 +201,7 @@ erasure). Today only the server operator can export, via the command line.
   the export code), streamed.
 - `DELETE /me` with `{password}`: deletes the account, its devices, its
   settings and its personal space with everything in it. Shared spaces
-  (M7) stay for the other members.
+  (M11) stay for the other members.
 - The last admin can't delete themselves while other users exist (someone
   must be able to manage the server).
 - Admin: `DELETE /admin/users/{id}`, same effects.

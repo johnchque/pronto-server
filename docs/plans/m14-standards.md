@@ -1,0 +1,170 @@
+# M14: Consistency and standards alignment
+
+**Status:** planned (Dec 2026). To do **before M15** (calendars), which
+builds on it. Breaking changes for apps are accepted: they are made once,
+together, and listed in CLIENT_GUIDE's *Changes*.
+
+## Why
+
+Three milestones in a row (M11, M12, M13) left small inconsistencies between
+kinds, and the time model grew from a file format rather than from the
+standards calendars use. Pronto will connect to Apple and Google Calendar,
+so its data should map to them **without conversions that can go wrong**.
+
+## Standards we follow
+
+| Standard | For |
+|---|---|
+| **ISO 8601 / RFC 3339** | Dates (`2026-12-05`), local date-times (`2026-12-05T09:00:00`), instants in UTC (`…Z`), durations (`PT45M`, `P1D`) |
+| **RFC 9557** (IXDTF) | Its guidance: named IANA zones, not fixed offsets, for anything that repeats or is shown in local time |
+| **RFC 5545** (iCalendar) | `RRULE`, `EXDATE`, `RDATE`, `RECURRENCE-ID`, `UID`, `VEVENT`/`VTODO` meaning: the calendar feed and import speak it |
+| **RFC 8984 JSCalendar** (2.0 in its final IETF stage, Dec 2026) | The JSON vocabulary for calendar data: `start` + `timeZone` + `duration`, `recurrenceId`, `estimatedDuration`, `due`. Our field names follow it, in snake_case |
+| **ISO 8601 weeks** | Monday as the default first day (`week_start` setting) |
+
+We don't adopt JSCalendar's full object model (nested `recurrenceRules`
+objects, overrides as patches inside the series). Pronto stores overrides as
+their own rows (like iCal and the Google Calendar API do), which suits
+per-field sync, and keeps `RRULE` as a string, which every calendar reads.
+
+## Part A: internal consistency (no API change)
+
+1. **One way to declare keyword enums.** `Theme`, `WeekStart`,
+   `CheckinState` and `Role` move onto `keyword_enum!`; same parsing for all.
+2. **Rules per kind.** Split `repeat_rules`, `habit_rules` and
+   `attach_override` into `task_rules`, `event_rules`, `habit_rules`, called
+   from one place in create and update.
+3. **One check-in list handler**, generic over the kind (tasks and habits).
+4. **One "kind" enum for the change log and the API.** Drop `SyncKind`;
+   `Entity` gets the serde and schema derives.
+5. **One answer for a stored rule that can't be read:** a shared helper that
+   logs a warning and treats the item as not repeating, everywhere.
+6. **Settings clocks like item clocks:** a `setting_clocks (user_id, field,
+   clock)` table instead of a `*_clock` column per setting.
+
+## Part B: the time model (breaking)
+
+Today a time is one of three string forms (date, floating, or an instant with
+a fixed offset), stored as text. Instants with offsets drift across daylight
+saving time when they repeat, events and tasks use different fields, and the
+all-day `end` is inclusive while iCal's is exclusive.
+
+**After:**
+
+| Field | Meaning | Calendar |
+|---|---|---|
+| `start` | Tasks and events. An ISO date (all day) or a local date-time, no offset | `DTSTART` / JSCalendar `start` |
+| `due` | Tasks. Same forms as `start` | `DUE` |
+| `time_zone` | Tasks and events: an IANA name; `null` = floating (the same wall-clock time anywhere) | `TZID` / `timeZone` |
+| `duration` | Events: ISO 8601 duration (`PT1H30M`; all-day: `P1D`, `P3D`) | `DURATION` / `duration` |
+| `estimated_duration` | Tasks: ISO 8601 duration | `estimatedDuration` |
+| `created_at`, `updated_at`, `completed_at` | Instants, always UTC `…Z` | `CREATED`, `LAST-MODIFIED`, `COMPLETED` (UTC in iCal too) |
+
+- **Naming rule:** `_at` = an instant in UTC; `_on` = a date
+  (`starts_on`); no suffix = a local date or date-time read with
+  `time_zone`.
+- **Tasks' `scheduled` becomes `start`**, as in iCal (`DTSTART` of a
+  `VTODO`) and JSCalendar. Tasks and events then share `start`,
+  `time_zone`, and the date rules.
+- **Events' `end` becomes `duration`.** No more inclusive/exclusive end:
+  a three-day all-day event is `start: 2026-12-05, duration: P3D`. Every
+  occurrence of a repeating event has the same duration by definition.
+- **Input is lenient, output is canonical.** Writes may send an RFC 3339
+  instant (`…Z`, `…+01:00`); the server turns it into local time in
+  `time_zone` (or the user's zone setting, else UTC). Responses always use
+  the canonical form.
+- **Typed columns, not text:** `start_local timestamp`, `start_is_date
+  boolean` (or a `date` column for all-day), `time_zone text`, `duration
+  interval`, `due_local`, and so on, plus `start_utc timestamptz` computed on
+  write for range queries and indexes. This replaces the string-prefix date
+  filters. `habit_start` becomes a `date`.
+- **`UNTIL` is normalised as RFC 5545 requires:** a date for all-day
+  series, UTC (`…Z`) for series with a `time_zone`, local for floating
+  ones.
+- **Settings:** `timezone` becomes `time_zone`.
+- **Query parameters:** `time_zone` (was `tz`); every range is `from`/`to`
+  (inclusive ISO dates; tasks' `date_from`/`date_to` go); a single day is
+  `day`.
+
+## Part C: recurrence vocabulary and completeness (breaking)
+
+| Was | Becomes | Calendar |
+|---|---|---|
+| `repeat` | `recurrence_rule` (an RRULE string, as today) | `RRULE` |
+| `repeat_from` | `recurrence_from` (`schedule`/`completion`) | Pronto only |
+| `occurrence` | `recurrence_id` (tasks: the current one; overrides and expanded entries: the original start) | `RECURRENCE-ID` / `recurrenceId` |
+| `skip` | `excluded_recurrence_ids` | `EXDATE` |
+| — | `recurrence_dates`: extra one-off dates | `RDATE` |
+| `series_id` | `series_id` (kept; like Google's `recurringEventId`) | same `UID` + `RECURRENCE-ID` |
+
+- **Rule engine:** add `BYSETPOS` ("last weekday of the month", common in
+  Google and Outlook) and `RDATE`, so imported calendars keep their rules.
+  `BYWEEKNO`/`BYYEARDAY`/hourly stay unsupported; on import they're expanded
+  into single events (M15).
+- **`uid`** on tasks and events: defaults to the `id`; events imported from
+  calendars keep their source `UID` (rarely a UUID). The feed writes `uid`.
+- **Task check-ins become correctable:** the check-in endpoints and sync
+  `kind: checkin` accept repeating tasks too, not just habits, so a mistaken
+  "done" can be removed from the history.
+- Habits keep `recurrence_rule` (renamed with the rest) or `times` per
+  `period`, which has no iCal equivalent.
+
+## Part D: unchanged on purpose
+
+- **Status** (`todo`/`done`/`cancelled`) and **priority** (four levels):
+  clearer for apps than iCal's codes; the feed maps them (status to
+  `NEEDS-ACTION`/`COMPLETED`/`CANCELLED`, priority urgent 1, high 3,
+  medium 5, low 9).
+- **Overrides as separate rows** (see above).
+- **The vault format stays human-friendly:** it accepts `45m` and `PT45M`,
+  and writes `45m`. Its property names follow the API renames (`start`,
+  `time_zone`, `recurrence_rule`, …), with the old names still read on
+  import.
+- **API path** stays `/api/v1` (one client, before 1.0); the break is
+  announced in *Changes*.
+
+## Migration
+
+One migration (`0005_…`) for Parts B and C together, so apps break once:
+
+- Text dates become typed columns. Instants with an offset become local time
+  in the item's `time_zone`, else the owner's `timezone` setting, else UTC
+  (with `time_zone` set to that zone, so the wall-clock time stays).
+- Events' `end` becomes `duration` (all-day: +1 day for the exclusive end).
+- Tasks' `scheduled` becomes `start`, `duration_minutes` becomes
+  `estimated_duration`.
+- Column renames (`repeat` → `recurrence_rule`, `skip` → …).
+- Tried on a copy of the production database first (CONVENTIONS.md, "Changing
+  the schema").
+
+## Phases
+
+1. **Part A** (internal; the 176 tests are the safety net).
+2. **Rule engine:** `BYSETPOS`, `RDATE`, `UNTIL` normalisation, unit-tested
+   against RFC 5545 examples.
+3. **Parts B and C** with the migration, API, sync, lists, habits rules and
+   tests in one change; spec refreshed.
+4. **Vault format** and import/export (old property names still read).
+5. **Docs:** CLIENT_GUIDE (a "Dates and times" section rewritten around the
+   naming rule, and one *Changes* entry listing every rename), VAULT_FORMAT,
+   ARCHITECTURE, the M15 plan's mapping table (simpler afterwards: no
+   end-date conversion, `uid`, `RDATE`).
+6. **Android app** updated from the *Changes* entry.
+
+## Decisions to confirm before phase 3
+
+1. **`duration` instead of `end` for events** (recommended: what JSCalendar
+   and the Google Calendar API's all-day handling push towards, and it
+   removes the inclusive/exclusive bug class). Alternative: keep `end`, made
+   exclusive like iCal.
+2. **Names:** `recurrence_rule`, `recurrence_id`, `excluded_recurrence_ids`,
+   `recurrence_dates` (JSCalendar-style, recommended) or iCal's short names
+   (`rrule`, `exdates`, `rdates`).
+3. **Query parameter `time_zone`** instead of `tz` (recommended, for one
+   name everywhere).
+
+## Sources
+
+- [RFC 9557: Date and Time on the Internet: Timestamps with Additional Information](https://www.rfc-editor.org/rfc/rfc9557)
+- [RFC 8984: JSCalendar](https://datatracker.ietf.org/doc/rfc8984/)
+- [draft-ietf-calext-jscalendarbis (JSCalendar 2.0)](https://datatracker.ietf.org/doc/draft-ietf-calext-jscalendarbis/)
+- RFC 5545 (iCalendar), ISO 8601

@@ -6,7 +6,7 @@ be run by anyone with Docker and Postgres, on a small EU VPS or a Raspberry Pi.
 
 How to build on this design day to day: [CONVENTIONS.md](CONVENTIONS.md).
 How to run it: [DEPLOY.md](DEPLOY.md).
-Why it stores data in a database since M6.5: [decisions/0001](decisions/0001-database-storage.md).
+Why it stores data in a database since M9: [decisions/0001](decisions/0001-database-storage.md).
 
 ## Principles
 
@@ -156,7 +156,7 @@ Resource-oriented REST under `/api/v1`: `/projects`, `/tasks`, `/events`,
 clients get exact types. Lists take filters, sorting and cursor pagination;
 the server applies date rules (which day a task falls on in your time zone)
 so every client agrees, but it never shapes screens: Today, Upcoming or a
-project page are built by each app from plain lists. With offline sync (M5)
+project page are built by each app from plain lists. With offline sync (M7)
 the apps run the same queries on their local copy.
 
 In storage all five kinds are one `items` table (single-table inheritance,
@@ -168,7 +168,7 @@ log). The API and the storage are shaped independently.
 
 Every schema change ships as a new, numbered migration in `migrations/`,
 applied on start, so a deployed database upgrades in place with its data.
-(Before M7 the first file was edited in place; since there's a deployed
+(Before M11 the first file was edited in place; since there's a deployed
 server with real data, that's no longer done.)
 
 A recreated or restored database has a new sync *epoch*, so devices do one
@@ -215,7 +215,11 @@ events through Postgres `LISTEN`/`NOTIFY`.
 
 ## Roadmap
 
-Each milestone ends with something usable and tested.
+Each milestone ends with something usable and tested. Milestones were
+renumbered to whole numbers in December 2026; git history and the first
+lines of migrations 0002–0004 use the old numbers (M4.5 → M5, M4.6 → M6,
+M5 → M7, M6 → M8, M6.5 → M9, M6.6 → M10, M7 → M11, M8 → M12, M8.5 → M13,
+M8.6 → M15, M9 → M16, M10 → M17).
 
 ### Phase 1: a server you can use with curl
 
@@ -224,30 +228,37 @@ Each milestone ends with something usable and tested.
 | M0 | ✅ Foundation: vault format, scanner, server skeleton, Docker | `docker compose up` serves `/api/v1/server` |
 | M1 | ✅ Accounts: `pronto.db` + migrations, signup/login, per-device tokens, personal space on signup | Log in from two devices, revoke one |
 | M2 | ✅ Content API: index (`index.db`) rebuilt from the vault, CRUD for projects/tasks/events/notes, writes go to Markdown | Create a task with curl, see the `.md` file appear |
-| M3 | ✅ Views + search: inbox, today, upcoming, per-project, FTS5 search, filters (the view endpoints became list filters in M4.6) | "What's due this week?" is one request |
+| M3 | ✅ Views + search: inbox, today, upcoming, per-project, FTS5 search, filters (the view endpoints became list filters in M6) | "What's due this week?" is one request |
 | M4 | ✅ Developer experience: OpenAPI spec, CI (tests + image build), API integration tests | Kotlin/Swift clients generate from the spec |
-| M4.5 | ✅ Hardening: file I/O off the async threads, request ids + logs + timeouts + compression + security headers, ETag / If-Match | Two devices can't silently overwrite each other |
-| M4.6 | ✅ Resource API (`/projects`, `/tasks`, `/events`, `/notes`) with typed schemas, filters and pagination; typed index schema | Clients get exact types and build their own screens |
+| M5 | ✅ Hardening: file I/O off the async threads, request ids + logs + timeouts + compression + security headers, ETag / If-Match | Two devices can't silently overwrite each other |
+| M6 | ✅ Resource API (`/projects`, `/tasks`, `/events`, `/notes`) with typed schemas, filters and pagination; typed index schema | Clients get exact types and build their own screens |
 
 ### Phase 2: multi-device
 
 | # | Milestone | Done when |
 |---|-----------|-----------|
-| M5 | ✅ Sync: persistent index reconciled on start, change log, per-field clocks (HLC), pull/push, conflict copies for text, SSE events | Offline edits on two devices merge correctly |
-| M6 | ✅ First client (Android or macOS) on top of M1–M5 | Daily use on one device + web/curl |
-| M6.5 | ✅ Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Decision: [0001](decisions/0001-database-storage.md) | Two devices sync with no files on the server |
-| M6.6 | Hardening after the architecture review: limit concurrent password hashing, end event streams on shutdown, admin password reset, dependency checks in CI, `/readyz`, spec discriminator; then account deletion and data download. Plan: [plans/m6.6-hardening.md](plans/m6.6-hardening.md) | The free instance survives a login flood, deploys don't hang, nobody is locked out for good |
+| M7 | ✅ Sync: persistent index reconciled on start, change log, per-field clocks (HLC), pull/push, conflict copies for text, SSE events | Offline edits on two devices merge correctly |
+| M8 | ✅ First client (Android or macOS) on top of M1–M7 | Daily use on one device + web/curl |
+| M9 | ✅ Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Decision: [0001](decisions/0001-database-storage.md) | Two devices sync with no files on the server |
+| M10 | Hardening after the architecture review: limit concurrent password hashing, end event streams on shutdown, admin password reset, dependency checks in CI, `/readyz`, spec discriminator; then account deletion and data download. Plan: [plans/m10-hardening.md](plans/m10-hardening.md) | The free instance survives a login flood, deploys don't hang, nobody is locked out for good |
 
 ### Phase 3: sharing and richer items
 
 | # | Milestone | Done when |
 |---|-----------|-----------|
-| M7 | ✅ Sharing: shared spaces, members by username with roles (owner, editor, contributor), moving projects between spaces | Your partner edits a shared project |
-| M8 | ✅ Recurring tasks and events: `RRULE` as RFC 5545 defines it (the subset Pronto uses, on jiff), one server rule for the next date and for what completing a recurring task does, and **single occurrences**: change or delete only one (stored like iCal's `EXDATE` and `RECURRENCE-ID`), or "this and following". Lists expand occurrences within their date range. Calendar compatibility depends on this: see [plans/m8.6-calendars.md](plans/m8.6-calendars.md) | A weekly task comes back for next week when completed; one meeting of a weekly series can be moved or skipped |
-| M8.5 | ✅ Habits: a `habit` kind with a schedule and optional goal, daily check-ins (synced), streaks and stats as server rules. Plan: [plans/m8.5-habits.md](plans/m8.5-habits.md) | Check in on the phone, see the streak on the Mac |
-| M8.6 | Calendars: a private feed for Apple and Google Calendar (read-only, `webcal://`), and importing other calendars into Pronto by their iCal address. Plan: [plans/m8.6-calendars.md](plans/m8.6-calendars.md) | Pronto items show in Apple and Google Calendar; your Google events show in Pronto |
-| M9 | Reminders: stored on items (e.g. "15 minutes before"); each app schedules its own local notifications. No server push for now | A reminder set on the phone rings on the Mac too |
-| M10 | Attachments. Needs a storage decision first: Postgres (simple, small files) or EU object storage (photos, PDFs) | A photo on a task syncs to every device |
+| M11 | ✅ Sharing: shared spaces, members by username with roles (owner, editor, contributor), moving projects between spaces | Your partner edits a shared project |
+| M12 | ✅ Recurring tasks and events: `RRULE` as RFC 5545 defines it (the subset Pronto uses, on jiff), one server rule for the next date and for what completing a recurring task does, and **single occurrences**: change or delete only one (stored like iCal's `EXDATE` and `RECURRENCE-ID`), or "this and following". Lists expand occurrences within their date range. Calendar compatibility depends on this: see [plans/m15-calendars.md](plans/m15-calendars.md) | A weekly task comes back for next week when completed; one meeting of a weekly series can be moved or skipped |
+| M13 | ✅ Habits: a `habit` kind with a schedule and optional goal, daily check-ins (synced), streaks and stats as server rules. Plan: [plans/m13-habits.md](plans/m13-habits.md) | Check in on the phone, see the streak on the Mac |
+| M14 | Consistency and standards alignment: one time model (local time + IANA zone, ISO 8601 durations, UTC instants), calendar vocabulary (`recurrence_rule`, `recurrence_id`, `uid`), `BYSETPOS`/`RDATE`, internal cleanups. Breaking for apps, once. Plan: [plans/m14-standards.md](plans/m14-standards.md) | Every date and rule maps to iCalendar and JSCalendar without lossy conversions |
+| M15 | Calendars: a private feed for Apple and Google Calendar (read-only, `webcal://`), and importing other calendars into Pronto by their iCal address. Plan: [plans/m15-calendars.md](plans/m15-calendars.md) | Pronto items show in Apple and Google Calendar; your Google events show in Pronto |
+| M16 | Reminders: stored on items (e.g. "15 minutes before"); each app schedules its own local notifications. No server push for now | A reminder set on the phone rings on the Mac too |
+| M17 | Attachments. Needs a storage decision first: Postgres (simple, small files) or EU object storage (photos, PDFs) | A photo on a task syncs to every device |
+
+### Enterprise readiness
+
+Audit log, token lifetime, metrics, SSO, signed releases, and running
+several instances: what a company expects before relying on Pronto. Plan:
+[plans/enterprise-readiness.md](plans/enterprise-readiness.md).
 
 ### Apps
 
@@ -258,6 +269,6 @@ Obsidian sync), and web.
 ### Later
 
 CalDAV (two-way with Apple Calendar and Reminders; see the calendar plan),
-three-way merge for note bodies, OIDC login,
-`/metrics`, server push notifications, running several server instances,
-import from Todoist.
+three-way merge for note bodies, server push notifications, import from
+Todoist. (OIDC login, `/metrics` and several server instances are in the
+enterprise readiness plan.)

@@ -1,4 +1,4 @@
-//! M8.5: habits, check-ins, due days and streaks.
+//! M13: habits, check-ins, due days and streaks.
 
 mod common;
 

@@ -1,6 +1,8 @@
-# M8.6: Working with Apple Calendar and Google Calendar
+# M15: Working with Apple Calendar and Google Calendar
 
-**Status:** planned. Depends on M8 (recurring tasks and events).
+**Status:** planned. Depends on M12 (recurring tasks and events) and M14
+([standards alignment](m14-standards.md)), which simplifies the mapping
+below (no end-date conversion, `uid`, `RDATE`).
 Researched in December 2026; sources at the end.
 
 ## Why
@@ -18,13 +20,13 @@ to it, so most of the mapping is direct:
 |---|---|---|
 | Event (`start`, `end`, `location`, `timezone`) | `VEVENT` (`DTSTART`, `DTEND`, `LOCATION`, `TZID`) | **All-day `end` is inclusive in Pronto, exclusive in iCal**: add a day when converting |
 | Task (`due`, `scheduled`, `duration_minutes`, `status`, `priority`, `completed`, `parent_id`) | `VTODO` (`DUE`, `DTSTART`, `DURATION`, `STATUS`, `PRIORITY`, `COMPLETED`, `RELATED-TO`) | Priority: urgent 1, high 3, medium 5, low 9 |
-| `repeat` | `RRULE` | Same syntax (M8 implements RFC 5545's rules) |
+| `repeat` | `RRULE` | Same syntax (M12 implements RFC 5545's rules) |
 | Date / floating time / instant | `VALUE=DATE` / floating / UTC or `TZID` | Same three forms |
 | `id` | `UID` | Stable, as iCal requires |
 | `tags` | `CATEGORIES` | |
 | Project | a calendar (in a feed: one per project, or one for everything) | |
 | Note | `VJOURNAL` | Hardly any app shows journals: not exported |
-| Habit (M8.5) | — | No standard: only as an optional recurring reminder |
+| Habit (M13) | — | No standard: only as an optional recurring reminder |
 
 Time zones: `TZID` with IANA names is what Apple and Google read. RFC 5545
 asks for a `VTIMEZONE` block per zone; generate it (from jiff's time zone
@@ -61,7 +63,7 @@ Routine or Akiflow do).
 
 - Stored as read-only events in a space, marked with their source calendar
   and the source `UID`; changed and removed events follow the source.
-- Repeating events expand with the M8 engine, so they appear in `/events`
+- Repeating events expand with the M12 engine, so they appear in `/events`
   lists like Pronto's own.
 - The fetch runs on the server (one place, all devices get it through sync),
   with a size limit, a timeout and conditional requests (ETag).
@@ -88,9 +90,9 @@ The only way to edit Pronto items from Google's own apps, but it sends data
 to Google (against Pronto's EU-sovereignty goal), and each self-hoster needs
 their own Google Cloud project or a verified app for calendar access.
 
-## What M8 must do for this
+## What M12 must do for this
 
-Recorded on the roadmap as part of M8:
+Recorded on the roadmap as part of M12:
 
 - Implement `RRULE` as RFC 5545 defines it (the subset Pronto uses), so
   rules round-trip with any calendar.

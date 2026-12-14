@@ -1,4 +1,4 @@
-//! M5: sync. Two devices (a laptop and a phone) edit, sometimes offline, and
+//! M7: sync. Two devices (a laptop and a phone) edit, sometimes offline, and
 //! must end up with the same merged state, without losing anyone's text.
 
 mod common;

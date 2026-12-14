@@ -1,11 +1,11 @@
-# M8.5: Habits
+# M13: Habits
 
 **Status:** done (Dec 2026).
 
 ## Why
 
 A habit tracker answers "did I do it today, and how am I doing over time?".
-Repeating tasks (M8) answer "when is this due next?" and move on. A habit
+Repeating tasks (M12) answer "when is this due next?" and move on. A habit
 needs a record per day, so it can show streaks, a calendar, and "2 of 3
 this week".
 
@@ -20,7 +20,7 @@ this week".
   is daily.
 - **Goal (optional):** an amount per day with a unit ("8 glasses"). A `done`
   check-in short of the goal is *partial*; `done` without an amount counts.
-- **Check-ins reuse M8's `checkins` table** (one per item and day, id =
+- **Check-ins reuse M12's `checkins` table** (one per item and day, id =
   UUIDv5 of `{item}/{day}`), synced through the change log. The day is a
   calendar date chosen by the device ("today" where you are).
 - **Week start:** Monday by default, with a `week_start` setting (`monday` /
@@ -75,7 +75,7 @@ See VAULT_FORMAT.md.
 ## Calendars
 
 iCalendar has no habit type, so habits stay in Pronto's apps. The calendar
-feed (M8.6) may show a habit as a recurring reminder; check-ins and streaks
+feed (M15) may show a habit as a recurring reminder; check-ins and streaks
 never leave Pronto.
 
 ## Phases
