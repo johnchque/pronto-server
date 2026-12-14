@@ -160,8 +160,11 @@ CREATE UNIQUE INDEX items_overrides ON items(series_id, recurrence_id) WHERE ser
 CREATE INDEX tasks_open_dated ON items(space_id, (coalesce(start_date, due_date))) WHERE kind = 'task' AND status = 'todo';
 CREATE INDEX events_by_start ON items(space_id, start_date) WHERE kind = 'event';
 
--- Sync clocks follow the renamed fields.
-UPDATE field_clocks SET field = CASE field
+-- Sync clocks follow the renamed fields. An item may already have a clock
+-- under the new name (apps sent every field, e.g. `start` on tasks): keep the
+-- later of the two (the text form sorts like the clock).
+INSERT INTO field_clocks (item_id, field, clock)
+SELECT item_id, CASE field
     WHEN 'scheduled' THEN 'start'
     WHEN 'end' THEN 'duration'
     WHEN 'duration_minutes' THEN 'estimated_duration'
@@ -170,7 +173,12 @@ UPDATE field_clocks SET field = CASE field
     WHEN 'repeat' THEN 'recurrence_rule'
     WHEN 'repeat_from' THEN 'recurrence_from'
     WHEN 'skip' THEN 'excluded_recurrence_ids'
-    ELSE field END
+    END, clock
+FROM field_clocks
+WHERE field IN ('scheduled', 'end', 'duration_minutes', 'completed', 'timezone', 'repeat', 'repeat_from', 'skip')
+ON CONFLICT (item_id, field) DO UPDATE
+    SET clock = greatest(field_clocks.clock COLLATE "C", excluded.clock COLLATE "C");
+DELETE FROM field_clocks
 WHERE field IN ('scheduled', 'end', 'duration_minutes', 'completed', 'timezone', 'repeat', 'repeat_from', 'skip');
 
 -- Settings: `time_zone`, and their clocks in a table like item fields have.
