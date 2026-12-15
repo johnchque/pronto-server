@@ -22,7 +22,8 @@ Key rules (details in CONVENTIONS.md):
   any other way. Conflicts are per field, latest edit wins, text never lost.
 - Deletes are final on the server and leave markers (cleared after
   `PRONTO_TOMBSTONE_DAYS`); unknown properties are kept in `extra`.
-- Schema changes are new numbered migrations (`migrations/0002_…`, …): a
+- Schema changes are new numbered migrations (`migrations/0002_…`, …;
+  `0001_init.sql` is the published baseline): a
   deployed server has real data. Never edit an applied migration.
 - Plans: `docs/plans/` (upcoming: M10 hardening after the review, M14
   standards alignment, M15 Apple/Google Calendar, enterprise readiness;

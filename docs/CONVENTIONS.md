@@ -24,9 +24,10 @@ in the same commit.
      undo and trash belong to the apps.
 4. **Every write is one transaction**: the row, the change log entry and the
    field clocks are written together, or not at all.
-5. **Every schema change is a new numbered migration** (`0002_sharing.sql`,
-   …) that upgrades a live database in place. Never edit a migration that
-   has been applied anywhere: sqlx refuses to start when one changed.
+5. **Every schema change is a new numbered migration** (`0002_….sql`, …)
+   that upgrades a live database in place. `0001_init.sql` is the published
+   baseline. Never edit a migration that has been applied anywhere: sqlx
+   refuses to start when one changed.
 
 ## Code layout
 

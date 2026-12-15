@@ -170,8 +170,8 @@ log). The API and the storage are shaped independently.
 
 Every schema change ships as a new, numbered migration in `migrations/`,
 applied on start, so a deployed database upgrades in place with its data.
-(Before M11 the first file was edited in place; since there's a deployed
-server with real data, that's no longer done.)
+`0001_init.sql` is the baseline published with the source (the migrations
+up to M14 were merged into it in December 2026); it is never edited.
 
 A recreated or restored database has a new sync *epoch*, so devices do one
 full sync.
@@ -218,8 +218,8 @@ events through Postgres `LISTEN`/`NOTIFY`.
 ## Roadmap
 
 Each milestone ends with something usable and tested. Milestones were
-renumbered to whole numbers in December 2026; git history and the first
-lines of migrations 0002–0004 use the old numbers (M4.5 → M5, M4.6 → M6,
+renumbered to whole numbers in December 2026; git history uses the old
+numbers (M4.5 → M5, M4.6 → M6,
 M5 → M7, M6 → M8, M6.5 → M9, M6.6 → M10, M7 → M11, M8 → M12, M8.5 → M13,
 M8.6 → M15, M9 → M16, M10 → M17).
 

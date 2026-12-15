@@ -180,8 +180,11 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
   take `item_id` (was `habit_id`), for habits and repeating tasks.
 - **Migration** tried on a scratch database with sample data of every kind
   (offset times, inclusive ends, skips, settings clocks): all converted as
-  intended. Still to do before deploying: run it on a copy of the
-  production database.
+  intended. Deployed after a fix (an item could already have a clock
+  under a new field name; the later clock is kept).
+- **Merged into the baseline:** before publishing, migrations 0001–0005
+  became one `0001_init.sql` (15 Dec 2026), checked identical to the
+  result of the five (`pg_dump --schema-only`).
 
 ## Decisions (confirmed 14 Dec 2026)
 
