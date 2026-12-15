@@ -66,13 +66,13 @@ pub async fn import(content: &Content, vault: &Path, space_id: Uuid) -> anyhow::
         report.warnings.push((vault.to_path_buf(), format!("several space folders ({folders}) go into one space")));
     }
 
-    // When files share an id, the oldest keeps it; the copies get their own.
+    // When files share an id, the original keeps it; the copies get their own.
     let copies: HashSet<&PathBuf> = scanned
         .duplicate_ids
         .values()
         .flat_map(|paths| {
             let mut paths: Vec<&PathBuf> = paths.iter().collect();
-            paths.sort_by_key(|p| (times.get(*p).map(|t| t.created), (*p).clone()));
+            paths.sort_by_cached_key(|p| original_first(p, times.get(*p).map(|t| t.created)));
             paths.into_iter().skip(1)
         })
         .collect();
@@ -109,6 +109,14 @@ pub async fn import(content: &Content, vault: &Path, space_id: Uuid) -> anyhow::
         }
     }
     Ok(report)
+}
+
+/// The order in which files sharing an id claim it: the oldest first. File
+/// times are often equal (written in the same clock tick) or unknown, so then
+/// the shorter name: copies get longer ones (`… copy`, `… 1`, `… (1)`).
+fn original_first(path: &Path, created: Option<SystemTime>) -> (Option<SystemTime>, usize, PathBuf) {
+    let name_length = path.file_name().map_or(0, |n| n.to_string_lossy().chars().count());
+    (created, name_length, path.to_path_buf())
 }
 
 struct FileTimes {
@@ -564,4 +572,25 @@ fn write_item(path: &Path, item: &Item, checkins: &[Checkin]) -> io::Result<()> 
         body,
     };
     write_atomic(path, doc.to_markdown().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_original_keeps_a_shared_id_when_times_tie() {
+        let mut paths = [PathBuf::from("john/Plant tulips copy.md"), PathBuf::from("john/Plant tulips.md")];
+        let now = SystemTime::now();
+        for created in [None, Some(now)] {
+            paths.sort_by_cached_key(|p| original_first(p, created));
+            assert_eq!(paths[0], Path::new("john/Plant tulips.md"));
+        }
+        // An older file wins whatever its name.
+        let older = now - std::time::Duration::from_secs(60);
+        paths.sort_by_cached_key(|p| {
+            original_first(p, Some(if p.ends_with("Plant tulips copy.md") { older } else { now }))
+        });
+        assert_eq!(paths[0], Path::new("john/Plant tulips copy.md"));
+    }
 }
