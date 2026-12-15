@@ -446,7 +446,7 @@ fn write_vault(dir: &Path, spaces: Vec<(String, Vec<Item>, Checkins)>) -> io::Re
 fn write_space(root: &Path, mut items: Vec<Item>, checkins: &Checkins) -> io::Result<usize> {
     fs::create_dir_all(root)?;
     // A fixed order, so the same data always gets the same file names.
-    items.sort_by(|a, b| (a.title.to_lowercase(), a.id).cmp(&(b.title.to_lowercase(), b.id)));
+    items.sort_by_cached_key(|i| (i.title.to_lowercase(), i.id));
     let projects: HashMap<Uuid, &Item> = items.iter().filter(|i| i.kind == Kind::Project).map(|i| (i.id, i)).collect();
     let parent_of = |p: &Item| p.project_id.filter(|id| projects.contains_key(id) && *id != p.id);
 
