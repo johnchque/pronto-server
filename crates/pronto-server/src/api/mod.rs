@@ -99,6 +99,42 @@ impl Modify for KindDiscriminator {
     }
 }
 
+/// OpenAPI 3.1 requires a `description` on every response, and utoipa leaves
+/// it out when the code gives none. Fill those with the status code's reason
+/// phrase ("OK", "Created"), so strict client generators accept the spec.
+struct ResponseDescriptions;
+
+impl Modify for ResponseDescriptions {
+    fn modify(&self, spec: &mut Spec) {
+        use axum::http::StatusCode;
+        use utoipa::openapi::RefOr;
+        for item in spec.paths.paths.values_mut() {
+            let ops = [
+                &mut item.get,
+                &mut item.put,
+                &mut item.post,
+                &mut item.delete,
+                &mut item.options,
+                &mut item.head,
+                &mut item.patch,
+                &mut item.trace,
+                &mut item.query,
+            ];
+            for op in ops.into_iter().flatten() {
+                for (status, response) in &mut op.responses.responses {
+                    if let RefOr::T(response) = response
+                        && response.description.is_empty()
+                    {
+                        let reason = status.parse::<u16>().ok().and_then(|s| StatusCode::from_u16(s).ok());
+                        response.description =
+                            reason.and_then(|s| s.canonical_reason()).unwrap_or("Response").to_owned();
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Modify for Security {
     fn modify(&self, spec: &mut Spec) {
         let components = spec.components.get_or_insert_with(Default::default);
@@ -151,6 +187,7 @@ fn api() -> (Router<Arc<AppState>>, Spec) {
     let (router, mut spec) = OpenApiRouter::with_openapi(ApiDoc::openapi()).nest("/api/v1", v1).split_for_parts();
     // After the routes added their schemas (AnyItem comes from them).
     KindDiscriminator.modify(&mut spec);
+    ResponseDescriptions.modify(&mut spec);
     spec.servers = Some(vec![Server::new("/")]);
     (router, spec)
 }

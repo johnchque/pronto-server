@@ -24,7 +24,7 @@
         "operationId": "getServerInfo",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -116,7 +116,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -196,7 +196,7 @@
         "operationId": "getMe",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -291,7 +291,7 @@
         "operationId": "getSettings",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -356,7 +356,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -419,7 +419,7 @@
         "operationId": "listDevices",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -508,7 +508,7 @@
         "operationId": "listUsers",
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -565,7 +565,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -641,7 +641,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -698,7 +698,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -831,7 +831,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -918,7 +918,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "content": {
               "application/json": {
                 "schema": {
@@ -1224,7 +1224,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1278,7 +1278,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "headers": {
               "ETag": {
                 "schema": {
@@ -1364,7 +1364,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -1521,7 +1521,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -1719,7 +1719,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1773,7 +1773,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "headers": {
               "ETag": {
                 "schema": {
@@ -1867,7 +1867,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -1954,7 +1954,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2033,7 +2033,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2179,7 +2179,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -2336,7 +2336,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -2501,7 +2501,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2555,7 +2555,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "headers": {
               "ETag": {
                 "schema": {
@@ -2641,7 +2641,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -2798,7 +2798,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -2942,7 +2942,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -2996,7 +2996,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "headers": {
               "ETag": {
                 "schema": {
@@ -3082,7 +3082,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -3239,7 +3239,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -3384,7 +3384,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -3438,7 +3438,7 @@
         },
         "responses": {
           "201": {
-            "description": "",
+            "description": "Created",
             "headers": {
               "ETag": {
                 "schema": {
@@ -3530,7 +3530,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -3607,7 +3607,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -3686,7 +3686,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -3849,7 +3849,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -3928,7 +3928,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -4085,7 +4085,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "headers": {
               "ETag": {
                 "schema": {
@@ -4213,7 +4213,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -4284,7 +4284,7 @@
         ],
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -4338,7 +4338,7 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
@@ -4718,22 +4718,22 @@
           "start": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TimeInput",
                 "description": "Required when creating."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "duration": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Duration",
                 "description": "ISO 8601. Default: `P1D` for all-day events, else zero."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -4788,11 +4788,11 @@
           "recurrence_id": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/When",
                 "description": "With `series_id`: the original start of the occurrence this event\nreplaces. Delete the override to bring the original back."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -4878,10 +4878,10 @@
           "period": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Period"
               },
               {
-                "$ref": "#/components/schemas/Period"
+                "type": "null"
               }
             ]
           },
@@ -5119,43 +5119,43 @@
           "status": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Status",
                 "description": "Setting `done` or `cancelled` stamps `completed_at`; `todo` clears it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "priority": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Priority"
               },
               {
-                "$ref": "#/components/schemas/Priority"
+                "type": "null"
               }
             ]
           },
           "start": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TimeInput",
                 "description": "When you plan to do it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "due": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TimeInput",
                 "description": "The deadline."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -5169,11 +5169,11 @@
           "estimated_duration": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Duration",
                 "description": "ISO 8601, PT1M–P7D."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -5187,11 +5187,11 @@
           "recurrence_from": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/RepeatFrom",
                 "description": "`schedule` (default): the next date follows the rule.\n`completion`: counted from the day it was last done (only\n`FREQ` and `INTERVAL` count, e.g. `FREQ=DAILY;INTERVAL=3`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -5340,22 +5340,22 @@
           "checkin": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/CheckinView",
                 "description": "That day's check-in, if any (a habit done today still shows)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "progress": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Progress",
                 "description": "For \"times per period\" habits."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -5516,11 +5516,11 @@
           "recurrence_id": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/When",
                 "description": "The original start of this occurrence (iCal `RECURRENCE-ID`): on\nan override, the one it replaces; on an entry of an expanded\nseries, which occurrence it is. `null` for a plain event or a\nseries as stored."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -5599,22 +5599,22 @@
           "start": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TimeInput",
                 "description": "Required when creating."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "duration": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Duration",
                 "description": "ISO 8601. Default: `P1D` for all-day events, else zero."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -5737,10 +5737,10 @@
           "period": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Period"
               },
               {
-                "$ref": "#/components/schemas/Period"
+                "type": "null"
               }
             ]
           },
@@ -5856,10 +5856,10 @@
           "period": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Period"
               },
               {
-                "$ref": "#/components/schemas/Period"
+                "type": "null"
               }
             ]
           },
@@ -6024,10 +6024,10 @@
           "error": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ErrorDetail"
               },
               {
-                "$ref": "#/components/schemas/ErrorDetail"
+                "type": "null"
               }
             ]
           }
@@ -6291,11 +6291,11 @@
                 "recurrence_id": {
                   "oneOf": [
                     {
-                      "type": "null"
-                    },
-                    {
                       "$ref": "#/components/schemas/When",
                       "description": "The original start of this occurrence (iCal `RECURRENCE-ID`): on\nan override, the one it replaces; on an entry of an expanded\nseries, which occurrence it is. `null` for a plain event or a\nseries as stored."
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
@@ -6413,10 +6413,10 @@
                 "period": {
                   "oneOf": [
                     {
-                      "type": "null"
+                      "$ref": "#/components/schemas/Period"
                     },
                     {
-                      "$ref": "#/components/schemas/Period"
+                      "type": "null"
                     }
                   ]
                 },
@@ -6737,32 +6737,32 @@
                 "priority": {
                   "oneOf": [
                     {
-                      "type": "null"
+                      "$ref": "#/components/schemas/Priority"
                     },
                     {
-                      "$ref": "#/components/schemas/Priority"
+                      "type": "null"
                     }
                   ]
                 },
                 "start": {
                   "oneOf": [
                     {
-                      "type": "null"
-                    },
-                    {
                       "$ref": "#/components/schemas/When",
                       "description": "When you plan to do it (iCal `DTSTART`). A task shows up on this\nday, else on `due`."
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
                 "due": {
                   "oneOf": [
                     {
-                      "type": "null"
-                    },
-                    {
                       "$ref": "#/components/schemas/When",
                       "description": "The deadline (iCal `DUE`)."
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
@@ -6776,11 +6776,11 @@
                 "estimated_duration": {
                   "oneOf": [
                     {
-                      "type": "null"
-                    },
-                    {
                       "$ref": "#/components/schemas/Duration",
                       "description": "How long the work takes (ISO 8601, PT1M–P7D). With a `start` time\nit's a block on the calendar. `null`: not set (apps pick their own\ndefault, e.g. 15 minutes)."
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
@@ -6802,22 +6802,22 @@
                 "recurrence_from": {
                   "oneOf": [
                     {
-                      "type": "null"
-                    },
-                    {
                       "$ref": "#/components/schemas/RepeatFrom",
                       "description": "What the next date counts from: `schedule` or `completion`."
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
                 "recurrence_id": {
                   "oneOf": [
                     {
-                      "type": "null"
-                    },
-                    {
                       "$ref": "#/components/schemas/When",
                       "description": "For a repeating task: the rule date this open task stands for.\nMoving `start`/`due` moves only this occurrence; completing it\nmoves the task to the next one."
+                    },
+                    {
+                      "type": "null"
                     }
                   ]
                 },
@@ -7108,11 +7108,11 @@
           "settings": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SettingsView",
                 "description": "Your settings, when they changed since your cursor (always on a full\nsync); `null` otherwise."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -7153,11 +7153,11 @@
           "seen": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Hlc",
                 "description": "The server `clock` from your last pull when you made the edit."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7195,11 +7195,11 @@
           "settings": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PushSettings",
                 "description": "A change to your settings made on the device. Merged per setting,\nlatest edit wins; sending the same change again is harmless."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -7223,11 +7223,11 @@
           "settings": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/SettingsResult",
                 "description": "The result of `settings`, if you sent it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7378,11 +7378,11 @@
           "theme": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Theme",
                 "description": "`null` resets it to `system`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7396,11 +7396,11 @@
           "week_start": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/WeekStart",
                 "description": "`monday` or `sunday`; `null` resets it to `monday`."
+              },
+              {
+                "type": "null"
               }
             ]
           }
@@ -7428,10 +7428,10 @@
           "error": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ErrorDetail"
               },
               {
-                "$ref": "#/components/schemas/ErrorDetail"
+                "type": "null"
               }
             ]
           }
@@ -7740,32 +7740,32 @@
           "priority": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Priority"
               },
               {
-                "$ref": "#/components/schemas/Priority"
+                "type": "null"
               }
             ]
           },
           "start": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/When",
                 "description": "When you plan to do it (iCal `DTSTART`). A task shows up on this\nday, else on `due`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "due": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/When",
                 "description": "The deadline (iCal `DUE`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7779,11 +7779,11 @@
           "estimated_duration": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Duration",
                 "description": "How long the work takes (ISO 8601, PT1M–P7D). With a `start` time\nit's a block on the calendar. `null`: not set (apps pick their own\ndefault, e.g. 15 minutes)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7805,22 +7805,22 @@
           "recurrence_from": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/RepeatFrom",
                 "description": "What the next date counts from: `schedule` or `completion`."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "recurrence_id": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/When",
                 "description": "For a repeating task: the rule date this open task stands for.\nMoving `start`/`due` moves only this occurrence; completing it\nmoves the task to the next one."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7908,43 +7908,43 @@
           "status": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Status",
                 "description": "Setting `done` or `cancelled` stamps `completed_at`; `todo` clears it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "priority": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Priority"
               },
               {
-                "$ref": "#/components/schemas/Priority"
+                "type": "null"
               }
             ]
           },
           "start": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TimeInput",
                 "description": "When you plan to do it."
+              },
+              {
+                "type": "null"
               }
             ]
           },
           "due": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/TimeInput",
                 "description": "The deadline."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7958,11 +7958,11 @@
           "estimated_duration": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Duration",
                 "description": "ISO 8601, PT1M–P7D."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7976,11 +7976,11 @@
           "recurrence_from": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/RepeatFrom",
                 "description": "`schedule` (default): the next date follows the rule.\n`completion`: counted from the day it was last done (only\n`FREQ` and `INTERVAL` count, e.g. `FREQ=DAILY;INTERVAL=3`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -7995,11 +7995,11 @@
           "recurrence_id": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/When",
                 "description": "With `status` done or cancelled on a repeating task: the occurrence\nyou complete or skip (the `recurrence_id` you have). Default: the\ncurrent one. Send it from sync, so two devices completing the same\noccurrence move the task on once."
+              },
+              {
+                "type": "null"
               }
             ]
           },
