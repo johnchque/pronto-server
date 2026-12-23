@@ -249,7 +249,10 @@ Each API test gets its own fresh database (`#[sqlx::test]`) on the server in
 database. CI (`.github/workflows/ci.yml`) runs format, clippy and tests
 against Postgres 18 and 19, checks dependencies with `cargo-deny`
 (`deny.toml`: security advisories, unmaintained crates, licenses), then builds
-the Docker image and smoke-tests it with `docker compose`. Dependabot opens
+the Docker image and smoke-tests it with `docker compose`. On `main` (and
+version tags `v*`) it then publishes the image to
+`ghcr.io/<owner>/<repo>`; `deploy.yml` can deploy it to Koyeb
+([DEPLOY.md](docs/DEPLOY.md#4-deploy-from-github-actions)). Dependabot opens
 weekly pull requests for Rust crates, GitHub Actions and the Docker image.
 
 All code is in `crates/pronto-server` (the `pronto` binary); its modules
