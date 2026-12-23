@@ -62,6 +62,20 @@ fn every_operation_is_documented_for_clients() {
 }
 
 #[test]
+fn every_response_has_a_description() {
+    // Required by OpenAPI 3.1; strict generators reject a spec without it.
+    let spec: serde_json::Value = serde_json::from_str(&current_spec()).unwrap();
+    for (path, ops) in spec["paths"].as_object().unwrap() {
+        for (method, op) in ops.as_object().unwrap() {
+            for (status, response) in op["responses"].as_object().unwrap() {
+                let description = response["description"].as_str().unwrap_or_default();
+                assert!(!description.is_empty(), "{method} {path} {status} has no description");
+            }
+        }
+    }
+}
+
+#[test]
 fn mixed_kinds_have_a_discriminator() {
     let spec: serde_json::Value = serde_json::from_str(&current_spec()).unwrap();
     let any = &spec["components"]["schemas"]["AnyItem"];
