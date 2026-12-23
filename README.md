@@ -235,6 +235,8 @@ already include `/api/v1`. Protected operations use bearer auth (`token`).
 
 Read [docs/CONVENTIONS.md](docs/CONVENTIONS.md) before changing code: it
 describes how the API, storage and tests are built here, with checklists.
+How to send changes: [CONTRIBUTING.md](CONTRIBUTING.md). Security problems:
+report them privately, see [SECURITY.md](SECURITY.md).
 
 ```sh
 docker compose -f compose.dev.yaml up -d           # Postgres for the tests

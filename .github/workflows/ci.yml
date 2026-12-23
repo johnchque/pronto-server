@@ -80,7 +80,7 @@ jobs:
           curl --fail --silent localhost:8080/api/v1/server
           curl --fail --silent localhost:8080/api/v1/openapi.json > /dev/null
           curl --fail --silent -X POST localhost:8080/api/v1/auth/signup \
-            -H 'content-type: application/json' -d '{"username":"ci","password":"password123"}' > /dev/null
+            -H 'content-type: application/json' -d '{"username":"ci-user","password":"password123"}' > /dev/null
       - name: Logs
         if: always()
         run: docker compose logs || true
