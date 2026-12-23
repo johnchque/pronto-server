@@ -69,8 +69,11 @@ extension for accent-free search.
 
 ### 2. App (Koyeb)
 
-1. Create a **Web Service** from your GitHub repository (Koyeb builds the
-   `Dockerfile`), or from an image you pushed to a registry.
+1. Create a **Web Service** from the **Docker image**
+   `ghcr.io/johnchque/pronto-server:main` (or your fork's), which CI
+   publishes after every check passed. Building from the GitHub repository
+   also works, but Koyeb then deploys every push, even one whose tests
+   fail; with the image, use step 4 to deploy each tested commit.
 2. Region: **Frankfurt** (or another EU region). Instance: **Free**.
    Scaling: exactly **1** instance (Pronto doesn't support several
    instances on one database yet; see ARCHITECTURE.md).
@@ -102,6 +105,28 @@ pg_dump 'postgres://avnadmin:…/defaultdb?sslmode=verify-full&sslrootcert=ca.pe
 `pronto export` needs the `pronto` binary (`cargo build --release` in this
 repository, or the Docker image:
 `docker run --rm --user "$(id -u):$(id -g)" -v ./backup:/backup -e PRONTO_DATABASE_URL -e PRONTO_DATABASE_CA pronto:dev export /backup/today`).
+
+### 4. Deploy from GitHub Actions
+
+`.github/workflows/deploy.yml` deploys each commit on `main` to your Koyeb
+service once CI has passed and published its image
+(`ghcr.io/<owner>/<repo>:sha-<commit>`, the exact image CI tested). It does
+nothing until you set it up, so forks aren't affected. To turn it on, in
+your repository's **Settings → Secrets and variables → Actions**:
+
+1. Variable `KOYEB_SERVICE`: your service as `<app>/<service>` (the names in
+   the Koyeb control panel).
+2. Secret `KOYEB_TOKEN`: an API token from Koyeb's **Settings → API**.
+3. Only while the image is private (a private repository, or a package you
+   haven't made public): create a Koyeb registry secret for `ghcr.io` with
+   your GitHub username and a token that can read packages
+   (`read:packages`), and set its name as the variable
+   `KOYEB_REGISTRY_SECRET`. Public images need nothing.
+
+The service must use the Docker image source (step 1 of "App (Koyeb)"), so Koyeb doesn't
+also build and deploy pushes on its own. Each deploy shows in the
+repository's **Actions** tab and waits until Koyeb reports it running (up
+to 10 minutes); a failed deploy fails the run.
 
 ## Your own server (VPS or a machine at home)
 

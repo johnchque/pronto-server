@@ -1,0 +1,63 @@
+# Deploys main to a Koyeb service, after CI passed and published the image.
+#
+# Optional: it does nothing until you configure it, so forks are unaffected.
+# To use it (docs/DEPLOY.md, "Deploy from GitHub Actions"), in the
+# repository's Settings → Secrets and variables → Actions add:
+#   - variable KOYEB_SERVICE: the service as <app>/<service>
+#   - secret KOYEB_TOKEN: a Koyeb API token
+#   - variable KOYEB_REGISTRY_SECRET (only while the image is private): the
+#     name of a Koyeb registry secret that can read ghcr.io
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One deploy at a time, in order; a newer commit waits rather than cancels.
+concurrency:
+  group: deploy-koyeb
+  cancel-in-progress: false
+
+env:
+  KOYEB_CLI_VERSION: 5.13.0
+
+jobs:
+  koyeb:
+    name: Deploy to Koyeb
+    if: >-
+      vars.KOYEB_SERVICE != '' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install the Koyeb CLI
+        run: |
+          base="https://github.com/koyeb/koyeb-cli/releases/download/v${KOYEB_CLI_VERSION}"
+          file="koyeb-cli_${KOYEB_CLI_VERSION}_linux_amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location -O "$base/$file" -O "$base/checksums.txt"
+          grep " $file\$" checksums.txt | sha256sum --check --strict
+          tar -xzf "$file" koyeb
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Deploy this commit's image
+        env:
+          KOYEB_TOKEN: ${{ secrets.KOYEB_TOKEN }}
+          SERVICE: ${{ vars.KOYEB_SERVICE }}
+          REGISTRY_SECRET: ${{ vars.KOYEB_REGISTRY_SECRET }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The exact image CI tested and published for this commit, so the
+          # deploy can't pick up anything else.
+          image="ghcr.io/${REPOSITORY,,}:sha-${SHA}"
+          args=(--docker "$image" --wait --wait-timeout 10m)
+          if [ -n "$REGISTRY_SECRET" ]; then
+            args+=(--docker-private-registry-secret "$REGISTRY_SECRET")
+          fi
+          echo "Deploying $image to $SERVICE"
+          koyeb service update "$SERVICE" "${args[@]}"
