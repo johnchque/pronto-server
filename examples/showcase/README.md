@@ -26,4 +26,4 @@ Opening `index.html` directly from disk won't work for that reason.
 
 Every change you make is stored in the server's database and reaches your
 other devices on their next sync. To see it all as Markdown, run
-`pronto export` (see the main README).
+`pronto export` (see [Import and export](../../docs/ARCHITECTURE.md#import-and-export)).

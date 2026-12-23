@@ -1,5 +1,5 @@
 //! Markdown vaults in and out of the database: `pronto import` and
-//! `pronto export`. The layout and properties follow docs/VAULT_FORMAT.md.
+//! `pronto export`. The layout and properties follow the vault format in docs/ARCHITECTURE.md.
 //!
 //! Importing never changes the files it reads. Files without an `id` (and
 //! copies that share one) get an id derived from their path, so importing

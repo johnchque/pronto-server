@@ -21,7 +21,7 @@ const USAGE: &str = "usage:
   pronto import <vault-dir> --user <name>  load a Markdown vault into a user's personal space
   pronto export <dir> [--user <name>]      write every space (or one user's) as Markdown
 
-The server, import and export read PRONTO_DATABASE_URL (see README).";
+The server, import and export read PRONTO_DATABASE_URL (see docs/DEPLOY.md).";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {

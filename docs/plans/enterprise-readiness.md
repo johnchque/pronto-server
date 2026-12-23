@@ -1,14 +1,14 @@
 # Enterprise readiness
 
-**Status:** planned (Dec 2026). No milestone number yet: items are picked up
+**Status:** Planned (Dec 2026). No milestone number yet: items are picked up
 in the order below, or when someone needs them.
 
 What a company (or a careful self-hoster) expects before relying on Pronto,
 beyond what the server already does. Items are ordered by impact for the
 work involved, as in the hardening plan (M10).
 
-Every item follows the usual rules (CONVENTIONS.md): tests through HTTP,
-`CLIENT_GUIDE.md` updated with a *Changes* entry when apps are affected,
+Every item follows the usual rules ([DECISIONS.md](../DECISIONS.md#conventions)): tests through HTTP,
+`CLIENT_GUIDE.md` updated when apps are affected,
 spec refreshed, CI green. New data goes in typed columns and tables (no
 jsonb), through new numbered migrations.
 

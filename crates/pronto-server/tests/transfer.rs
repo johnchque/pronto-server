@@ -1,5 +1,5 @@
 //! `pronto import` / `pronto export`: Markdown vaults in and out of the
-//! database (see docs/VAULT_FORMAT.md).
+//! database (see the vault format in docs/ARCHITECTURE.md).
 
 mod common;
 

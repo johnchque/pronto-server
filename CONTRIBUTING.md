@@ -14,13 +14,12 @@ Found a security problem? Don't open an issue: see [SECURITY.md](SECURITY.md).
   directly.
 - **Bigger changes** (new endpoints, properties, schema changes): open an
   issue first, so we can agree on the design before you spend time on it.
-  The roadmap is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
-  [docs/plans/](docs/plans/).
+  The roadmap is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## How the code is written
 
-Read [docs/CONVENTIONS.md](docs/CONVENTIONS.md) before changing code. It has
-checklists for adding properties, filters and endpoints. The rules that
+Read the conventions in [docs/DECISIONS.md](docs/DECISIONS.md#conventions)
+before changing code. They have checklists for adding properties, filters and endpoints. The rules that
 matter most:
 
 - The server serves resources with filters; it never shapes screens.
@@ -32,8 +31,7 @@ matter most:
 - API tests go through HTTP, each with its own database (`#[sqlx::test]`).
 
 If your change alters what apps see, update
-[docs/CLIENT_GUIDE.md](docs/CLIENT_GUIDE.md) (including its *Changes* list)
-and refresh the OpenAPI spec.
+[docs/CLIENT_GUIDE.md](docs/CLIENT_GUIDE.md) and refresh the OpenAPI spec.
 
 ## Setting up and checking your change
 
@@ -42,15 +40,31 @@ database.
 
 ```sh
 docker compose -f compose.dev.yaml up -d        # Postgres on localhost:5433
+PRONTO_DATABASE_URL=postgres://pronto:pronto@localhost:5433/pronto \
+  cargo run -p pronto-server                    # the server on :8080, without Docker
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
 UPDATE_OPENAPI=1 cargo test --test openapi      # only after API changes
 cargo test --locked
 ```
 
-A pull request is ready when CI passes: these checks, against the supported
-Postgres versions, plus `cargo-deny` and a Docker smoke test. Changes to
-`examples/showcase` should also be tried in a real browser.
+Each API test gets its own fresh database (`#[sqlx::test]`) on the server in
+`DATABASE_URL`, which `.cargo/config.toml` points at the development
+database. All code is in `crates/pronto-server` (the `pronto` binary); its
+modules are described in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#code).
+
+A pull request is ready when CI passes. CI (`.github/workflows/ci.yml`) runs
+format, clippy and tests against Postgres 18 and 19, checks dependencies
+with `cargo-deny` (`deny.toml`: security advisories, unmaintained crates,
+licenses), then builds the Docker image and smoke-tests it with
+`docker compose`. On `main` (and version tags `v*`) it then publishes the
+image to `ghcr.io/<owner>/<repo>`; `deploy.yml` can deploy it to Koyeb
+([docs/DEPLOY.md](docs/DEPLOY.md#4-deploy-from-github-actions)). Dependabot
+opens weekly pull requests for Rust crates, GitHub Actions and the Docker
+image.
+
+Changes to `examples/showcase` should also be tried in a real browser.
 
 ## Pull requests
 

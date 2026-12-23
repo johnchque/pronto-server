@@ -2,12 +2,15 @@
 
 Everything an app (Android, macOS, web, CLI) needs to talk to a Pronto
 server correctly. The exact types are in [openapi.json](openapi.json); this
-guide explains how to *use* them. Server internals are in ARCHITECTURE.md;
-an app doesn't need them.
+guide explains how to *use* them. An app that keeps Markdown files also
+needs the [vault format](ARCHITECTURE.md#vault-format); the rest of
+ARCHITECTURE.md is server internals.
 
-> **Stability:** the API is pre-1.0 and can still change. Changes are listed
-> at the end of this file. `GET /api/v1/server` returns `api: 1`; a different
-> number means an incompatible server.
+> **Stability:** the API is pre-1.0 and can still change. This guide always
+> describes the current API; a breaking change is listed in its milestone's
+> plan (the last one: [M14](plans/m14-standards.md#changes-for-apps)).
+> `GET /api/v1/server` returns `api: 1`; a different number means an
+> incompatible server.
 
 ## 1. Basics
 
@@ -22,13 +25,10 @@ an app doesn't need them.
   `code` (stable); show `message` only as a fallback (it may change).
 - **Request IDs:** every response has `x-request-id`. Send your own (e.g. a
   UUID) to match app logs with server logs.
-- **Generate the client** from `openapi.json` instead of writing models by
-  hand, e.g. for Android:
-  ```sh
-  npx @openapitools/openapi-generator-cli generate -i openapi.json -g kotlin \
-    -o out --additional-properties=serializationLibrary=kotlinx_serialization,packageName=app.pronto.api
-  ```
-  For Swift, Apple's `swift-openapi-generator` works with the same file.
+- **Models:** generate a client from `openapi.json`, or write the models by
+  hand and check them against it in a test (generators handle "absent vs
+  `null`" in updates poorly). Commands for Kotlin and Swift:
+  [OpenAPI spec and generated clients](#openapi-spec-and-generated-clients).
 
 | Status | Meaning | What the app should do |
 |---|---|---|
@@ -304,7 +304,7 @@ its own (`400 move_with_parent`) unless the same change sets `project_id` or
   locally. Moved between two of your spaces, it arrives in `changed` with
   its new `space_id` (never also in `deleted`).
 - Keep the local copy per space, e.g. one folder per space in your vault
-  (see VAULT_FORMAT.md), so moving a project moves its folder.
+  (see the [vault format](ARCHITECTURE.md#vault-format)), so moving a project moves its folder.
 
 ## 4. Reading: lists, filters, screens
 
@@ -503,129 +503,79 @@ node examples/showcase/serve.mjs           # optional web UI on :5173 to compare
 - To start from scratch: `docker compose -f compose.dev.yaml down -v`, then
   up again.
 
-## 8. Not there yet
+## 8. Endpoints
+
+All under `/api/v1`. The exact request and response types are in
+[openapi.json](openapi.json).
+
+| Method & path               | Auth  | What it does                                        |
+|-----------------------------|-------|-----------------------------------------------------|
+| `GET /server`               | –     | Server info, signup mode, whether setup is needed  |
+| `POST /auth/signup`         | –     | `{username, password, display_name?, device_name?}` → session |
+| `POST /auth/login`          | –     | `{username, password, device_name?}` → session      |
+| `POST /auth/logout`         | user  | Revoke the current token                            |
+| `GET /me`                   | user  | Your account and the spaces you can access          |
+| `POST /me/password`         | user  | `{current_password, new_password}`; logs out other devices |
+| `GET/PATCH /me/settings`    | user  | Your settings on every device: `theme` (`system`/`light`/`dark`), `time_zone` (IANA; lists use it when no `time_zone` is sent), `week_start` (`monday`/`sunday`) |
+| `GET /devices`              | user  | Your logged-in devices                              |
+| `DELETE /devices/{id}`      | user  | Log a device out                                    |
+| `POST /spaces`              | user  | `{name}`: create a shared space (you're its owner)  |
+| `GET/PATCH/DELETE /spaces/{id}` | member/owner | A space with its members; rename; delete with everything in it |
+| `POST /spaces/{id}/members` | owner | `{username, role}`: add someone (`owner`, `editor`, `contributor`) |
+| `PATCH/DELETE /spaces/{id}/members/{user_id}` | owner | Change a role; remove someone (or yourself: leave) |
+| `GET /admin/users`          | admin | List users                                          |
+| `POST /admin/users`         | admin | `{username, password, display_name?}` create a user |
+| `GET /projects`, `/tasks`, `/events`, `/notes`, `/habits` | user | List, with filters, sorting and pagination |
+| `POST /{collection}`        | user  | Create one: `{title, space_id?, project_id?, …}`   |
+| `GET /{collection}/{id}`    | user  | One, with its Markdown `body`                       |
+| `PATCH /{collection}/{id}`  | user  | Change fields; absent = keep, `null` = clear; `space_id` moves it (and everything under it) to another space |
+| `DELETE /{collection}/{id}` | user  | Delete it (a project with its contents, a task with its subtasks) |
+| `GET/PUT/DELETE /tasks/{id}/checkins…` | user | A repeating task's history: days done or skipped; correct a day |
+| `GET /tasks/{id}/occurrences?to=` | user | A repeating task's next dates                  |
+| `GET /habits/due`           | user  | The habits due today (or `day=`), with their check-ins |
+| `GET /habits/{id}/checkins?from=&to=` | user | A habit's check-ins, for a calendar |
+| `PUT/DELETE /habits/{id}/checkins/{day}` | user | Check in for a day (`{state, amount?, note?}`), or undo it |
+| `GET /habits/{id}/stats`    | user  | Current and longest streak, rate, done/missed counts |
+| `GET /search?q=`            | user  | Full-text search; filters `kind`, `status`, `project_id`, `space_id`, `limit` |
+| `GET /openapi.json`         | –     | The OpenAPI spec (below)                            |
+
+Outside `/api/v1`: `GET /healthz` (the process is up) and `GET /readyz` (the
+database answers too).
+
+Sync:
+
+| Method & path       | What it does |
+|---------------------|--------------|
+| `GET /sync?cursor=` | Changes since your cursor (full snapshot without one, `reset: true`): `changed` items with bodies, `deleted` ids, next `cursor`, `has_more`, your `last_mutation_id`, the server `clock`, and your `settings` when they changed |
+| `POST /sync`        | `{mutations: [{id, op, kind, item_id, at, seen?, space_id?, fields?}], settings?: {at, fields}}`: edits made on the device, each with its own result (`applied`, `partial`, `superseded`, `deleted`, `duplicate`, `rejected`). Up to 16 MB; bigger gets `413 payload_too_large`, so send fewer at once |
+| `GET /sync/events`  | Server-Sent Events: a `changes` event (`{"space_id"}`, `{"settings": true}` or `{}`) means "pull now" |
+
+### OpenAPI spec and generated clients
+
+The API is described by an OpenAPI 3.1 spec generated from the code:
+
+- served by every server at `GET /api/v1/openapi.json`
+- checked in at [docs/openapi.json](openapi.json) (a test fails if it's stale;
+  refresh with `UPDATE_OPENAPI=1 cargo test --test openapi`)
+- printed by `pronto openapi`
+
+Apps can write their models by hand and check them against
+`docs/openapi.json` in a test (what the Android app does: generators handle
+"absent vs `null`" in updates poorly), or generate a client from it:
+
+```sh
+# Android (Kotlin + kotlinx.serialization), with openapi-generator (needs Java)
+npx @openapitools/openapi-generator-cli generate -i docs/openapi.json -g kotlin \
+  -o out/kotlin --additional-properties=serializationLibrary=kotlinx_serialization,packageName=app.pronto.api
+
+# macOS (Swift): Apple's swift-openapi-generator as a SwiftPM build plugin.
+# In the app package, add docs/openapi.json plus an
+# openapi-generator-config.yaml with `generate: [types, client]`.
+```
+
+The base URL is the server's address (e.g. `https://pronto.example.eu`); paths
+already include `/api/v1`. Protected operations use bearer auth (`token`).
+
+## 9. Not there yet
 
 - **Reminders** (M16) and **attachments** (M17).
-
-## Changes
-
-Newest first. Server work that changes anything above must add an entry.
-
-- **M14 (standards alignment), breaking.** Dates and recurrence follow
-  iCalendar, with JSCalendar's names (see "Dates and times"). Update every
-  model at once:
-  - **Times are local.** `start`/`due` are a date or a local date-time
-    (always with seconds: `2026-12-05T09:00:00`), read in the item's new
-    `time_zone`; no offsets in responses. Writes may still send an instant
-    (`…Z`), which becomes local time in `time_zone` (or your setting).
-    Existing items were converted; ones that had offsets got a `time_zone`.
-  - **Renamed fields:** tasks `scheduled` → `start`, `duration_minutes`
-    (number) → `estimated_duration` (ISO 8601, `PT45M`), `completed` →
-    `completed_at`; events `timezone` → `time_zone`, `end` → `duration`
-    (ISO 8601; the end is now `start + duration`, exclusive); all kinds
-    `created` → `created_at` (UTC instant); `repeat` → `recurrence_rule`,
-    `repeat_from` → `recurrence_from`, `occurrence` → `recurrence_id`,
-    `skip` → `excluded_recurrence_ids`; check-ins `at` → `recorded_at`.
-  - **New fields:** tasks and events have `uid` (iCalendar UID); tasks
-    have `time_zone`; events have `recurrence_dates` (iCal RDATE).
-  - **Settings:** `timezone` → `time_zone`; error `invalid_timezone` →
-    `invalid_time_zone`.
-  - **Query parameters:** `tz` → `time_zone`; tasks' `date_from`/`date_to`
-    → `from`/`to`.
-  - **Error codes:** `invalid_repeat` → `invalid_recurrence_rule`,
-    `repeat_needs_date` → `recurrence_needs_date`, `occurrence_needs_status`
-    → `recurrence_id_needs_status`; new `invalid_uid`.
-  - **Check-ins:** a repeating task's history can be corrected with
-    `PUT`/`DELETE /tasks/{id}/checkins/{day}`; sync check-in mutations take
-    `fields.item_id` (was `habit_id`) and work for tasks too.
-  - `recurrence_rule` accepts `BYSETPOS` (e.g. the last weekday of the
-    month: `FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`). `UNTIL` is
-    stored in the form RFC 5545 requires for the start: a date for all-day
-    items, UTC (`…Z`) in a time zone, local when floating.
-  - Sync clocks were renamed with the fields, so pending edits merge as
-    before once the app sends the new names. A full sync after updating is
-    simplest.
-
-- **M13 (habits):**
-  - A fifth kind, `habit`, at `/habits` (and in search, sync and `AnyItem`
-    with `kind: habit`).
-  - Check-ins: `GET /habits/{id}/checkins`, `PUT`/`DELETE
-    /habits/{id}/checkins/{day}`; sync pushes accept `kind: checkin`.
-  - `GET /habits/due`, `GET /habits/{id}/stats`.
-  - Settings: `week_start` (`monday`/`sunday`).
-  - Sync `kind` (push and `deleted`) can be `habit`.
-  - New error codes: `invalid_habit`, `invalid_checkin`,
-    `checkin_in_future`.
-
-- **M12 (recurrence):**
-  - `repeat` is validated (`invalid_repeat`) and stored in canonical form.
-    A repeating task needs a date (`repeat_needs_date`).
-  - Tasks: `repeat_from`, `occurrence`. Completing or skipping a repeating
-    task records a check-in and moves the task to its next occurrence
-    instead of closing it. Updates accept `occurrence` with `status`.
-  - Events: `skip`, `series_id`, `occurrence`; overrides via `POST /events`
-    with `series_id` + `occurrence`. Date-range lists expand series.
-  - New endpoints: `GET /tasks/{id}/checkins`, `GET /tasks/{id}/occurrences`.
-  - Sync pulls carry `checkins`; `deleted` entries can have `kind: checkin`.
-  - New error codes: `invalid_override`, `occurrence_needs_status`,
-    `not_repeating`, `repeat_needs_date`.
-
-- **M11 (sharing):**
-  - Shared spaces: `POST/GET/PATCH/DELETE /spaces`, members with
-    `POST/PATCH/DELETE /spaces/{id}/members`.
-  - `role` in `GET /me` is now `owner`, `editor` or `contributor` (was
-    `owner`/`member`; old `member`s became `editor`).
-  - Contributors get `403 delete_not_allowed` for deletes and moves out.
-  - Update bodies and sync updates accept `space_id` to move an item (and
-    everything under it); `400 move_with_parent` for something inside a
-    project or under a task.
-  - Pulls never list one item in both `changed` and `deleted`. Items moved
-    out of your spaces come as `deleted`.
-  - Events: `{"spaces": true}` when your spaces change.
-  - New error codes: `owner_only`, `delete_not_allowed`, `unknown_user`,
-    `already_member`, `last_owner`, `personal_space`, `move_with_parent`.
-- **M10 (hardening):**
-  - Login, signup and password changes can answer `503 busy` with
-    `Retry-After` when the server is flooded with logins: wait and retry.
-  - The spec declares `kind` as the discriminator of `AnyItem` (search and
-    sync), with a mapping to `Project`, `Task`, `Event`, `Note`.
-  - When the server stops or redeploys, `/sync/events` ends cleanly;
-    reconnect with backoff as before.
-  - `updated_at` and the account timestamps have at most microsecond
-    precision (e.g. `…T20:27:00.127088Z`), the same whether you get an item
-    from a write or read it later. Parse them as RFC 3339 and don't rely on
-    the number of fraction digits.
-  - Time zone names are matched case-insensitively (`europe/berlin` works),
-    and the server's time zone data is built in.
-- **Review (Dec 2026):** a sync push may be up to 16 MB (other requests
-  2 MB); a bigger push gets `413 payload_too_large` (in the spec), so send
-  fewer mutations at once. The event payload is now in the spec as
-  `SyncEvent`. The guide spells out that the first signup works while
-  signup is `closed`.
-- **M9 phase 4 (settings):** `GET`/`PATCH /me/settings` (`theme`,
-  `timezone`); `settings` in pulls (when changed, and on full syncs) and in
-  pushes; `{"settings": true}` events. Lists without `tz` use the
-  `timezone` setting instead of UTC.
-- **M9 phase 2 (no files on the server):**
-  - `path` is gone from every item: the server has no files, and your app
-    decides where its own files go (see VAULT_FORMAT.md for the layout).
-  - Spaces have no `folder` any more (`GET /me`).
-  - `space_id` in create bodies and sync mutations is typed as a UUID; a
-    malformed one is `400 invalid_body`.
-  - Deletes are final on the server (no `.trash/`); undo is up to the app.
-  - ETags are short version numbers (opaque, as before).
-  - The `409 file_unreadable` error no longer exists.
-  - A pull can answer `reset: true` when your cursor is older than the
-    delete-marker retention (`PRONTO_TOMBSTONE_DAYS`, 180 by default).
-  - The database schema changed: sign up again on a fresh database, and
-    devices do a full sync.
-- **M9 phase 1 (Postgres):** user, device and space ids are typed as
-  UUIDs in the spec (same strings as before). Search snippets may leave out
-  punctuation at the edges of the excerpt.
-- **After M8:** tasks have `duration_minutes` (optional; in files
-  `duration: 1h30m`). The index schema changed, so devices get one
-  `reset: true` pull after upgrading.
-- **M7:** added `/sync` (pull, push, events).
-- **M6:** `/items` and `/views` replaced by `/projects`, `/tasks`,
-  `/events`, `/notes`; lists return `{items, next_cursor}`.
-- **M5:** `etag`, `ETag`/`If-Match`/`If-None-Match`, `x-request-id`.

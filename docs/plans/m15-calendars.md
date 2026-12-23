@@ -1,6 +1,6 @@
 # M15: Working with Apple Calendar and Google Calendar
 
-**Status:** planned. Depends on M12 (recurring tasks and events) and M14
+**Status:** Planned. Depends on M12 (recurring tasks and events) and M14
 ([standards alignment](m14-standards.md)), which simplifies the mapping
 below (no end-date conversion, `uid`, `RDATE`).
 Researched in December 2026; sources at the end.

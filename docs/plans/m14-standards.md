@@ -1,10 +1,10 @@
 # M14: Consistency and standards alignment
 
-**Status:** done on the server (14 Dec 2026); the Android app still has to
-follow (phase 6). Done **before M15** (calendars), which builds on it.
+**Status:** Done on the server (14 Dec 2026); the Android and Mac apps still
+have to follow (phase 6). Done **before M15** (calendars), which builds on it.
 Breaking changes for apps were made once, together, and are listed in
-CLIENT_GUIDE's *Changes* (M14 entry). Where the result differs from the
-plan below, see "As built".
+[Changes for apps](#changes-for-apps). Where the result
+differs from the plan below, see "As built".
 
 ## Why
 
@@ -140,7 +140,7 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
 - Field clocks are renamed with the fields, so sync's per-field history
   carries over.
 - To try on a copy of the production database before deploying
-  (CONVENTIONS.md, "Changing the schema").
+  ([DECISIONS.md](../DECISIONS.md#ground-rules), rule 5).
 
 ## Phases
 
@@ -154,10 +154,11 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
    spec refreshed (57 operations).
 4. ✓ **Vault format** and import/export (old property names still read).
 5. ✓ **Docs:** CLIENT_GUIDE (a "Dates and times" section rewritten around the
-   naming rule, and one *Changes* entry listing every rename), VAULT_FORMAT,
+   naming rule, and one entry listing every rename, now in
+   [Changes for apps](#changes-for-apps)), VAULT_FORMAT,
    ARCHITECTURE, the M15 plan's mapping table (simpler afterwards: no
    end-date conversion, `uid`, `RDATE`).
-6. **Android app** updated from the *Changes* entry.
+6. **Android app** updated from [Changes for apps](#changes-for-apps).
 
 ## As built
 
@@ -185,6 +186,43 @@ One migration (`0005_…`) for Parts B and C together, so apps break once:
 - **Merged into the baseline:** before publishing, migrations 0001–0005
   became one `0001_init.sql` (15 Dec 2026), checked identical to the
   result of the five (`pg_dump --schema-only`).
+
+## Changes for apps
+
+**Breaking for apps.** Dates and recurrence follow
+iCalendar, with JSCalendar's names (see the client guide's [Dates and times](../CLIENT_GUIDE.md#dates-and-times)). Update every
+model at once:
+- **Times are local.** `start`/`due` are a date or a local date-time
+  (always with seconds: `2026-12-05T09:00:00`), read in the item's new
+  `time_zone`; no offsets in responses. Writes may still send an instant
+  (`…Z`), which becomes local time in `time_zone` (or your setting).
+  Existing items were converted; ones that had offsets got a `time_zone`.
+- **Renamed fields:** tasks `scheduled` → `start`, `duration_minutes`
+  (number) → `estimated_duration` (ISO 8601, `PT45M`), `completed` →
+  `completed_at`; events `timezone` → `time_zone`, `end` → `duration`
+  (ISO 8601; the end is now `start + duration`, exclusive); all kinds
+  `created` → `created_at` (UTC instant); `repeat` → `recurrence_rule`,
+  `repeat_from` → `recurrence_from`, `occurrence` → `recurrence_id`,
+  `skip` → `excluded_recurrence_ids`; check-ins `at` → `recorded_at`.
+- **New fields:** tasks and events have `uid` (iCalendar UID); tasks
+  have `time_zone`; events have `recurrence_dates` (iCal RDATE).
+- **Settings:** `timezone` → `time_zone`; error `invalid_timezone` →
+  `invalid_time_zone`.
+- **Query parameters:** `tz` → `time_zone`; tasks' `date_from`/`date_to`
+  → `from`/`to`.
+- **Error codes:** `invalid_repeat` → `invalid_recurrence_rule`,
+  `repeat_needs_date` → `recurrence_needs_date`, `occurrence_needs_status`
+  → `recurrence_id_needs_status`; new `invalid_uid`.
+- **Check-ins:** a repeating task's history can be corrected with
+  `PUT`/`DELETE /tasks/{id}/checkins/{day}`; sync check-in mutations take
+  `fields.item_id` (was `habit_id`) and work for tasks too.
+- `recurrence_rule` accepts `BYSETPOS` (e.g. the last weekday of the
+  month: `FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1`). `UNTIL` is
+  stored in the form RFC 5545 requires for the start: a date for all-day
+  items, UTC (`…Z`) in a time zone, local when floating.
+- Sync clocks were renamed with the fields, so pending edits merge as
+  before once the app sends the new names. A full sync after updating is
+  simplest.
 
 ## Decisions (confirmed 14 Dec 2026)
 
