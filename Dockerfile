@@ -15,7 +15,7 @@ FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /pronto /pronto
 USER 65532:65532
-# Configure with PRONTO_DATABASE_URL (required); see README.
+# Configure with PRONTO_DATABASE_URL (required); see docs/DEPLOY.md.
 ENV PRONTO_BIND=0.0.0.0:8080
 EXPOSE 8080
 # No shell or curl in this image: the binary checks itself.

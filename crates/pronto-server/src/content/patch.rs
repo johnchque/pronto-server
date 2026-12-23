@@ -213,7 +213,7 @@ pub fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<
     Option::<T>::deserialize(d).map(Some)
 }
 
-/// Which kinds a field applies to (see docs/VAULT_FORMAT.md).
+/// Which kinds a field applies to (see the vault format in docs/ARCHITECTURE.md).
 fn check_kind(kind: Kind, field: &str, allowed: &[Kind]) -> Result<(), ContentError> {
     if allowed.contains(&kind) {
         return Ok(());

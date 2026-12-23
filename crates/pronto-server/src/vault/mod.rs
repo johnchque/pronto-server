@@ -1,4 +1,4 @@
-//! The Markdown vault format (docs/VAULT_FORMAT.md): parse and write files,
+//! The Markdown vault format (the vault format in docs/ARCHITECTURE.md): parse and write files,
 //! scan a folder, name files. Used only by `pronto import` / `pronto export`;
 //! the server itself keeps no files.
 

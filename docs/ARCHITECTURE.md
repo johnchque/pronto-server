@@ -1,93 +1,86 @@
-# Pronto server — architecture
+# Architecture
 
-Pronto is a self-hostable server for tasks, events and notes. It is the single
-backend for every client (native Android, native macOS, web). It is designed to
-be run by anyone with Docker and Postgres, on a small EU VPS or a Raspberry Pi.
+Pronto is a self-hostable server for tasks, events, notes and habits. It is
+the one backend for every app (native Android, native macOS, web), and runs
+as one container plus Postgres.
 
-How to build on this design day to day: [CONVENTIONS.md](CONVENTIONS.md).
-How to run it: [DEPLOY.md](DEPLOY.md).
-Why it stores data in a database since M9: [decisions/0001](decisions/0001-database-storage.md).
+This file explains how it is structured: the data, sharing, writes, sync,
+accounts, the code, and the Markdown format the apps keep. Why it is built
+this way: [DECISIONS.md](DECISIONS.md). How apps use the API:
+[CLIENT_GUIDE.md](CLIENT_GUIDE.md). Running it: [DEPLOY.md](DEPLOY.md).
 
 ## Principles
 
-1. **File over app, on your devices.** Apps keep your data as plain Markdown
-   files where that makes sense (the Mac and Android apps keep a *vault*
-   in [the vault format](VAULT_FORMAT.md)), so you can open it in Obsidian or
-   any editor. The server is a database that keeps every device in sync; it
-   has no files. `pronto export` writes everything as a vault at any time.
-2. **Offline-first clients.** Every client keeps a full local copy and syncs
-   changes. The server is the meeting point, not a remote control.
-3. **The server holds the rules.** Filters, time zones, search, merging and
-   permissions run on the server, so every app agrees.
-4. **Boring, documented contracts.** The HTTP API (OpenAPI, generated from
-   code, explained in [CLIENT_GUIDE.md](CLIENT_GUIDE.md)) and the vault format
-   are the two things clients depend on.
+1. **File over app, on your devices.** The Mac and Android apps keep your
+   data as plain Markdown files (a *vault*, see [Vault format](#vault-format)),
+   so you can open it in Obsidian or any editor. The server is a database
+   that keeps every device in sync; it has no files.
+2. **Offline-first apps.** Every app keeps a full local copy and syncs. The
+   server is the meeting point, not a remote control.
+3. **The server holds the rules.** Filters, time zones, search, merging,
+   streaks and permissions run on the server, so every app agrees.
+4. **Two documented contracts:** the HTTP API ([openapi.json](openapi.json),
+   generated from the code) and the vault format.
 
 ## Where data lives
 
 ```text
-Postgres (PRONTO_DATABASE_URL)        THE DATA. Back this up (pg_dump).
-  accounts      users, password hashes, device tokens, spaces + memberships,
-                settings
-  items         projects, tasks, events, notes (with full-text search)
+Postgres (PRONTO_DATABASE_URL)        THE DATA. Back this up.
+  accounts      users, password hashes, device tokens, spaces + members, settings
+  items         projects, tasks, events, notes, habits (with full-text search)
+  checkins      days a repeating task or a habit was done or skipped
   sync          change log (with delete markers), field clocks, per-device state
 
 Each device                           its own copy: Markdown files (Mac,
                                       Android) or browser storage (web)
 ```
 
-The server needs no data folder. Encryption at rest comes from the layer
-below Postgres (an encrypted disk, or a managed database's storage
-encryption) plus encrypted backups; the server can read the data while it
-runs, because filtering, search and merging need it.
+All five kinds live in one `items` table, with `CHECK` constraints and
+indexes per kind. The schema is in `migrations/`, applied on start:
+`0001_init.sql` is the baseline, and every change is a new numbered file, so
+a deployed database upgrades in place. A recreated or restored database has
+a new sync *epoch*, so devices do one full sync.
+
+## Content model
+
+| Kind | What it is |
+| --- | --- |
+| project | a container with a color, ordered sections, and an overview document in its body. Projects nest. |
+| task | something to do: status, priority, start, due, estimated duration, subtasks, repeats (iCalendar `VTODO`) |
+| event | something at a time: start, duration, location, repeats (iCalendar `VEVENT`) |
+| note | a document: meeting notes, references, anything to keep |
+| habit | something done regularly: a schedule, an optional goal, daily check-ins, streaks |
+
+Every item has an id (UUIDv7), a space, a title, tags, a Markdown body, and
+`extra`: properties Pronto doesn't interpret (e.g. extra frontmatter from a
+device's files), kept as they are. An item belongs to one project or none.
+
+Dates are local time in the item's `time_zone`, or floating without one;
+instants (`…_at`) are UTC. A repeating task moves to its next date when it's
+done, and records a check-in for the day. A repeating event's occurrences
+are computed from its rule; changing one occurrence creates a separate event
+that points back to the series.
 
 ## Spaces and sharing
 
 A **space** is a group of items with its own members, and the unit of access
 control.
 
-- Each user gets a **personal space** on signup. It's always private: nobody
-  else can be added to it.
-- A **shared space** (e.g. "Home") is created by anyone and has members with
+- Each user gets a **personal space** on signup. Nobody else can be added to
+  it.
+- A **shared space** (e.g. "Home") has members, added by username, each with
   a role:
-  - `owner`: everything, plus adding and removing members, roles, renaming
-    and deleting the space (a space always keeps an owner);
+  - `owner`: everything, plus members, roles, renaming and deleting the
+    space (a space always keeps an owner);
   - `editor`: create, edit and delete items;
-  - `contributor`: create and edit, but not delete, nor move things out
-    (which would remove them for everyone else).
-- Members are added by username (the account must exist; with closed signup
-  the admin creates it).
+  - `contributor`: create and edit, but not delete, nor move things out.
 - **Sharing a project = moving it into a shared space**, with everything in
-  it (`PATCH` with `space_id`). Something inside a project or under a task
-  moves with it, unless the same change takes it out.
-- Moving between spaces leaves two change-log entries: `moved` for the old
-  space, then `present` for the new one. Devices that only see the old space
-  remove the item; devices that see both keep it. Joining or leaving a space
-  changes the user's set of spaces, so their next pull is a full one.
-- Deleting a shared space deletes everything in it (with delete markers).
-
-Per-project permissions inside a space are deliberately out of scope: spaces
-cover "share some projects with my partner" with one simple rule.
-
-## Content model
-
-Five kinds of item, each with its own API type:
-
-- **project**: a container with its own metadata (color, sections) and an
-  overview document in its body. Projects nest (`project_id`).
-- **task**: something to do (status, start, due, estimated duration,
-  priority, recurrence, subtasks); iCalendar `VTODO`.
-- **event**: something that happens at a time (start, duration, location,
-  recurrence); iCalendar `VEVENT`. Dates are local time in the item's
-  `time_zone` (or floating); see plans/m14-standards.md.
-- **note**: a document: meeting notes, references, anything to keep.
-- **habit**: something to do regularly (a schedule, an optional goal),
-  tracked with daily check-ins; the server computes what's due and the
-  streaks.
-
-Every item has a title, tags, a Markdown body, and `extra`: properties
-Pronto doesn't interpret (e.g. extra frontmatter from a device's files),
-kept as-is. An item belongs to one project or none.
+  it.
+- A move leaves two change-log entries: `moved` for the old space, then
+  `present` for the new one. Devices that only see the old space remove the
+  item; devices that see both keep it. Joining or leaving a space makes the
+  user's next pull a full one.
+- Deleting a shared space deletes everything in it.
 
 ## How a write flows
 
@@ -98,179 +91,250 @@ device ──REST or sync push──▶ server ──▶ one transaction: write 
 other devices ──pull──▶ changed items ──▶ each writes its own files / storage
 ```
 
+Every write, from the REST API, a sync push or an import, goes through the
+same code (`Content`), in one transaction.
+
 ## Sync
 
-Devices are offline-first: each keeps a full local copy and syncs with a
-push/pull protocol (the model used by Replicache and Todoist's Sync API).
-Code: `content/sync.rs` (rules), `api/sync.rs` (HTTP).
+The protocol from an app's side, step by step, is in
+[CLIENT_GUIDE.md](CLIENT_GUIDE.md#6-sync-offline-first-apps). On the server
+(`content/sync.rs` for the rules, `api/sync.rs` for HTTP):
 
-- **Pull** `GET /sync?cursor=…`: items changed since the cursor, in their
-  current state (with bodies), plus deleted ids. The change log keeps only
-  each item's latest change, so a device that was away for a month gets one
-  entry per changed item. No cursor, or a cursor the server can't continue
-  (restored database, the user's spaces changed, a cursor ahead of the log,
-  or one older than the delete-marker retention), gives `reset: true` and a
-  full snapshot.
-- **Push** `POST /sync`: numbered mutations (create / update / delete) with
-  the time each edit was made. The server records the last mutation id
-  applied per device, so retried pushes apply once. Each mutation gets its
-  own result; invalid ones are rejected without blocking the rest.
-- **Events** `GET /sync/events`: a Server-Sent Events stream saying "pull now".
-- **Ids** are UUIDv7 made by the device, so offline creates need no mapping.
-- **Ordering**: every write that logs a change takes an advisory lock before
-  drawing its change number, so numbers become visible in order and pulls
-  never skip a change.
+- **Pull** (`GET /sync?cursor=`): items changed since the cursor, in their
+  current state, plus deleted ids. The change log keeps only each item's
+  latest change, so a device away for a month gets one entry per changed
+  item. A cursor the server can't continue (no cursor, a restored database,
+  changed spaces, one older than the delete markers) gives `reset: true` and
+  a full snapshot.
+- **Push** (`POST /sync`): numbered mutations, each with the time the edit
+  was made. Each gets its own result; invalid ones are rejected without
+  blocking the rest. Retries apply once.
+- **Events** (`GET /sync/events`): a Server-Sent Events stream saying "pull
+  now".
+- **Ordering:** every write takes an advisory lock before drawing its change
+  number, so pulls never skip a change.
+- **Conflicts:** per field, latest edit wins, by hybrid logical clock
+  (`content/hlc.rs`). Edits through REST are stamped with the server's clock;
+  device clocks more than 60 s ahead are pulled back. When two devices edit
+  the same body, the losing text becomes a note
+  `<title> (conflict from <device>)`. Edits to a deleted item are dropped.
+- **Settings** (`theme`, `time_zone`, `week_start`) are per user and sync the
+  same way, one clock per setting.
+- **Deletes** remove the row and leave a marker (no content). Markers older
+  than `PRONTO_TOMBSTONE_DAYS` (180) are cleared on start and daily.
+  Deleting a project deletes everything in it; deleting a task deletes its
+  subtasks.
 
-**Conflicts** are resolved per field, latest edit wins, using hybrid logical
-clocks (`content/hlc.rs`):
+## Accounts
 
-- Every field remembers when it was last written. Edits to different fields
-  all survive; for the same field, the later edit wins regardless of which
-  device syncs first. Re-sending the same edit changes nothing.
-- Device clocks may be wrong: timestamps more than 60 s ahead of the server
-  are pulled back to the server's time, so no device wins forever.
-- Edits through the REST API are stamped with the server's clock.
-- **Text is never lost**: when two devices edit the same body concurrently,
-  the losing text is saved as a note "<title> (conflict from <device>)" with
-  `conflict_of` pointing at the original. (Obsidian Sync's automatic merging
-  is known to duplicate or lose text; a careful three-way merge may come
-  later.)
-- **Delete wins**: edits to a deleted item are dropped and its id isn't
-  reused. Deleting a project deletes everything in it; deleting a task
-  deletes its subtasks.
+- Passwords are hashed with Argon2id, with at most 2 checks at once. Failed
+  logins are limited per username, and an unknown user looks the same as a
+  wrong password.
+- Each device gets its own revocable token (`pronto_…`, 256 bits); only its
+  SHA-256 hash is stored. Changing the password logs out the other devices.
+- Signup is `closed` by default: the first user signs up and becomes admin,
+  and the admin creates the other accounts. `PRONTO_SIGNUP=open` lets anyone
+  sign up.
 
-**Settings** (`theme`, `time_zone`, `week_start`) are per user and sync the same way: each
-setting has its own clock (latest edit wins), a change takes a change
-number from the same sequence as items, pulls include the settings when
-they changed after the cursor, pushes may carry a settings change, and
-`/sync/events` sends `{"settings": true}`.
+## Code
 
-**Deletes** remove the rows and leave a marker (id, space, kind, change
-number; no content) so devices that were offline learn about them. Markers
-older than `PRONTO_TOMBSTONE_DAYS` (default 180) are cleared on start and
-daily; a device away longer does one full sync. Restoring deleted things is
-each app's job (e.g. the Mac app keeps its own `.trash`).
+One crate, `crates/pronto-server` (the `pronto` binary):
 
-## API design
+```text
+src/api/             HTTP only: routes, auth, parameters, access checks, the OpenAPI spec
+src/content/         the rules: validation, merging, sync, recurrence, streaks,
+                     settings, import/export. No HTTP. Item SQL is in store.rs.
+src/model/           the data model: Kind, Status, Priority, When, durations, recurrence rules
+src/vault/           the Markdown format, used only by import/export. No HTTP, no database.
+src/accounts.rs      users, devices, spaces
+src/auth.rs          passwords, tokens, login limits
+migrations/          the database schema
+tests/               integration tests through HTTP
+```
 
-Resource-oriented REST under `/api/v1`: `/projects`, `/tasks`, `/events`,
-`/notes` (plus `/search`), each with its own typed schema so generated
-clients get exact types. Lists take filters, sorting and cursor pagination;
-the server applies date rules (which day a task falls on in your time zone)
-so every client agrees, but it never shapes screens: Today, Upcoming or a
-project page are built by each app from plain lists. With offline sync (M7)
-the apps run the same queries on their local copy.
+Dependencies point down only: `api` → `content` → `vault` → `model`.
+`model` depends on nothing else in the crate.
 
-In storage all five kinds are one `items` table (single-table inheritance,
-with `CHECK` constraints and partial indexes per kind), because they share
-most fields and are queried together (search, project contents, the sync
-log). The API and the storage are shaped independently.
+The apps implement the vault format in their own language (Kotlin, Swift);
+`vault/` is the server's implementation, and its tests are useful examples.
 
-## Schema changes
-
-Every schema change ships as a new, numbered migration in `migrations/`,
-applied on start, so a deployed database upgrades in place with its data.
-`0001_init.sql` is the baseline published with the source (the migrations
-up to M14 were merged into it in December 2026); it is never edited.
-
-A recreated or restored database has a new sync *epoch*, so devices do one
-full sync.
-
-## Auth
-
-- Users with Argon2id password hashes. Failed logins are rate-limited per
-  username; unknown users and wrong passwords are indistinguishable.
-- Each device gets its own revocable bearer token (`pronto_…`, 256 bits). Only
-  its SHA-256 hash is stored. Changing the password logs out other devices.
-- Signup is `closed` by default: only the first user can sign up and becomes
-  admin; the admin creates other accounts. `PRONTO_SIGNUP=open` allows anyone.
-- Signing up creates the user's personal space.
-- Invite links to add your partner to a server and a shared space.
-- OIDC can come later for people who already run an identity provider.
-
-## Crates
-
-| Crate           | Role                                                            |
-|-----------------|-----------------------------------------------------------------|
-One crate, `pronto-server` (binary `pronto`):
-
-| Module | Role |
-|---|---|
-| `api/` | HTTP: routes, auth extraction, parameters, access checks, the OpenAPI spec |
-| `content/` | the rules: validation, merging, sync, settings, import/export; `store.rs` holds the SQL |
-| `model/` | the data model shared by all of the above: `Kind`, `Status`, `Priority`, `When`, durations |
-| `vault/` | the Markdown format (docs/VAULT_FORMAT.md), used only by import/export |
-| `accounts.rs`, `auth.rs` | users, devices, spaces; passwords, tokens, login limits |
-
-The apps implement the vault format in their own language (Kotlin, Swift),
-following VAULT_FORMAT.md; `vault/` is the server's implementation of it.
-
-## Running one instance (today)
+## Running one instance
 
 Run **one** Pronto instance per database. Change numbers are correct with
-several (the change-log lock), but some checks are not yet: `If-Match`, the
-parent/project cycle checks and the per-field merge read first and write
-afterwards, protected by an in-process lock. Live events are in-process too.
-To run several instances later: make each write one transaction that takes
-the database lock before reading (and drop the in-process lock), and send
-events through Postgres `LISTEN`/`NOTIFY`.
+several, but some checks (`If-Match`, cycle checks, the per-field merge) and
+the live events are in-process. See [DECISIONS.md](DECISIONS.md) (18).
 
-## Roadmap
+## Vault format
 
-Each milestone ends with something usable and tested. Milestones were
-renumbered to whole numbers in December 2026; git history uses the old
-numbers (M4.5 → M5, M4.6 → M6,
-M5 → M7, M6 → M8, M6.5 → M9, M6.6 → M10, M7 → M11, M8 → M12, M8.5 → M13,
-M8.6 → M15, M9 → M16, M10 → M17).
+How Pronto data looks as Markdown files: in the apps' local copies and in
+`pronto export` / `pronto import`. This is the contract for every app that
+keeps files, so a vault written by one app reads correctly in another and in
+a text editor. It reads naturally in Obsidian (properties work with Bases
+and Dataview).
 
-### Phase 1: a server you can use with curl
+### Layout
 
-| # | Milestone | Done when |
-|---|-----------|-----------|
-| M0 | ✅ Foundation: vault format, scanner, server skeleton, Docker | `docker compose up` serves `/api/v1/server` |
-| M1 | ✅ Accounts: `pronto.db` + migrations, signup/login, per-device tokens, personal space on signup | Log in from two devices, revoke one |
-| M2 | ✅ Content API: index (`index.db`) rebuilt from the vault, CRUD for projects/tasks/events/notes, writes go to Markdown | Create a task with curl, see the `.md` file appear |
-| M3 | ✅ Views + search: inbox, today, upcoming, per-project, FTS5 search, filters (the view endpoints became list filters in M6) | "What's due this week?" is one request |
-| M4 | ✅ Developer experience: OpenAPI spec, CI (tests + image build), API integration tests | Kotlin/Swift clients generate from the spec |
-| M5 | ✅ Hardening: file I/O off the async threads, request ids + logs + timeouts + compression + security headers, ETag / If-Match | Two devices can't silently overwrite each other |
-| M6 | ✅ Resource API (`/projects`, `/tasks`, `/events`, `/notes`) with typed schemas, filters and pagination; typed index schema | Clients get exact types and build their own screens |
+```text
+vault/
+  <space>/                       one folder per space
+    Inbox/                       default home for items without a project
+      Call dentist.md
+    work/                        a project folder…
+      _project.md                …because this file has `type: project`
+      Fix login bug.md           task in project "Work"
+      Sprint review.md           event in project "Work"
+      Docs/Architecture.md       note in project "Work" (any depth)
+      website/                   nested project
+        _project.md
+        Launch.md
+    attachments/…                non-Markdown files are kept, not read
+```
 
-### Phase 2: multi-device
+- A **project** is a Markdown file with `type: project`. Its folder is the
+  project folder; its frontmatter holds the project's properties, and its
+  body is the project's overview. Pronto names it `_project.md`, but any name
+  works (e.g. a folder note `Home/Home.md`).
+- A new project's folder is a **slug** of its title (`Trip to Lisbon` →
+  `trip-to-lisbon`, clashes → `trip-to-lisbon-2`). It keeps that name when
+  the project is renamed. Moving a project into another one moves its
+  folder.
+- An item belongs to the **nearest project folder above it**, or to no
+  project. Pronto puts new items without a project in `Inbox/`, but files can
+  go anywhere. Moving a file between project folders moves the item.
+- Folders and files starting with `.` (`.obsidian`, `.git`, `.trash`) are
+  ignored.
+- When an app deletes an item, it moves the file (or a project's folder) to
+  `<space>/.trash/`, like Obsidian, so it can be restored.
+- An app adds an `id` to files that have none (touching only that line). If
+  two files share an id, the oldest keeps it and the copy gets a new one.
 
-| # | Milestone | Done when |
-|---|-----------|-----------|
-| M7 | ✅ Sync: persistent index reconciled on start, change log, per-field clocks (HLC), pull/push, conflict copies for text, SSE events | Offline edits on two devices merge correctly |
-| M8 | ✅ First client (Android or macOS) on top of M1–M7 | Daily use on one device + web/curl |
-| M9 | ✅ Server stores data in Postgres; files live on the devices; deletes leave markers; user settings; import/export. Decision: [0001](decisions/0001-database-storage.md) | Two devices sync with no files on the server |
-| M10 | Hardening after the architecture review: limit concurrent password hashing, end event streams on shutdown, admin password reset, dependency checks in CI, `/readyz`, spec discriminator; then account deletion and data download. Plan: [plans/m10-hardening.md](plans/m10-hardening.md) | The free instance survives a login flood, deploys don't hang, nobody is locked out for good |
+### Files
 
-### Phase 3: sharing and richer items
+UTF-8 Markdown, optionally starting with YAML frontmatter between `---`
+lines.
 
-| # | Milestone | Done when |
-|---|-----------|-----------|
-| M11 | ✅ Sharing: shared spaces, members by username with roles (owner, editor, contributor), moving projects between spaces | Your partner edits a shared project |
-| M12 | ✅ Recurring tasks and events: `RRULE` as RFC 5545 defines it (the subset Pronto uses, on jiff), one server rule for the next date and for what completing a recurring task does, and **single occurrences**: change or delete only one (stored like iCal's `EXDATE` and `RECURRENCE-ID`), or "this and following". Lists expand occurrences within their date range. Calendar compatibility depends on this: see [plans/m15-calendars.md](plans/m15-calendars.md) | A weekly task comes back for next week when completed; one meeting of a weekly series can be moved or skipped |
-| M13 | ✅ Habits: a `habit` kind with a schedule and optional goal, daily check-ins (synced), streaks and stats as server rules. Plan: [plans/m13-habits.md](plans/m13-habits.md) | Check in on the phone, see the streak on the Mac |
-| M14 | ✅ Consistency and standards alignment: one time model (local time + IANA zone, ISO 8601 durations, UTC instants), calendar vocabulary (`recurrence_rule`, `recurrence_id`, `uid`), `BYSETPOS`/`RDATE`, internal cleanups. Breaking for apps, once. Plan: [plans/m14-standards.md](plans/m14-standards.md) | Every date and rule maps to iCalendar and JSCalendar without lossy conversions |
-| M15 | Calendars: a private feed for Apple and Google Calendar (read-only, `webcal://`), and importing other calendars into Pronto by their iCal address. Plan: [plans/m15-calendars.md](plans/m15-calendars.md) | Pronto items show in Apple and Google Calendar; your Google events show in Pronto |
-| M16 | Reminders: stored on items (e.g. "15 minutes before"); each app schedules its own local notifications. No server push for now | A reminder set on the phone rings on the Mac too |
-| M17 | Attachments. Needs a storage decision first: Postgres (simple, small files) or EU object storage (photos, PDFs) | A photo on a task syncs to every device |
+```markdown
+---
+id: 0193a1f2-7c4e-7b3a-9d10-5f2e8c1a4b6d
+type: task
+status: todo
+priority: high
+due: 2026-12-05
+start: 2026-12-04T09:00:00
+estimated_duration: 1h30m
+tags:
+  - errands
+created_at: 2026-12-02T22:40:00Z
+---
+Bring the insurance card.
 
-### Enterprise readiness
+- [ ] checklist items in the body are just Markdown
+```
 
-Audit log, token lifetime, metrics, SSO, signed releases, and running
-several instances: what a company expects before relying on Pronto. Plan:
-[plans/enterprise-readiness.md](plans/enterprise-readiness.md).
+**Title.** A project's title is its `title` property (Pronto always writes
+it), else the folder name. For other items it's the **file name** without
+`.md`, and renaming the item renames the file. Characters that can't be in
+file names (`/ \ : * ? " < > | # ^ [ ]`) are replaced; if that changes the
+title, the real one is kept in a `title` property. Two items with the same
+title in one folder get `Title (2).md`.
 
-### Apps
+### Properties
 
-Built in their own repositories, from [CLIENT_GUIDE.md](CLIENT_GUIDE.md):
-Android (in progress), macOS (with a local vault it watches, so edits in
-Obsidian sync), and web.
+Names follow the API. Files written before M14 used older names
+(`scheduled`, `timezone`, `repeat`, `repeat_from`, `occurrence`, `skip`,
+`completed`, `created`, a task's `duration`, an event's inclusive `end`):
+they are still read, and Pronto writes the new names.
 
-### Later
+| Property | Applies to | Value |
+| --- | --- | --- |
+| `id` | all | UUID (v7 when made by Pronto). Missing → an app assigns one and writes it back; `pronto import`, which never writes, derives one from the file's path. |
+| `type` | all | `project` · `task` · `event` · `note` · `habit`. Missing → `note`. |
+| `title` | all | Always for projects; otherwise only when the file name can't hold the title. |
+| `status` | task | `todo` (default) · `done` · `cancelled` |
+| `priority` | task | `urgent` · `high` · `medium` · `low`. Missing → none. |
+| `start` | task, event | a date (all day) or local date-time. Tasks: when you plan to work on it. |
+| `due` | task | the deadline (date or local date-time) |
+| `time_zone` | task, event | IANA zone, e.g. `Europe/Berlin`. Missing → floating local time. |
+| `duration` | event | `1h`, `90m`, `3d`, or ISO 8601 (`PT1H30M`). The end is `start + duration`. Missing → a day for all-day events, else zero. |
+| `estimated_duration` | task | `45m`, `2h`, `1h30m` (a plain number is minutes; at most a week) |
+| `completed_at` | task | when it was done or cancelled (`…Z`) |
+| `recurrence_rule` | task, event | an iCalendar RRULE, e.g. `FREQ=WEEKLY;BYDAY=MO`. A repeating task needs `start` or `due`. |
+| `recurrence_from` | task | `schedule` (default) · `completion`: the next date counts from the day it was done |
+| `recurrence_id` | task, event | Repeating task: the rule date the open task stands for. Changed occurrence of an event: the original start it replaces. |
+| `excluded_recurrence_ids` | event | starts of a repeating event that don't happen (iCal EXDATE) |
+| `recurrence_dates` | event | extra one-off occurrences (iCal RDATE) |
+| `series` | event | `id` of the repeating event this one changes one occurrence of |
+| `uid` | task, event | the iCalendar UID, when it isn't the `id` (items from other calendars) |
+| `done`, `skipped` | task | repeating task: days it was done or skipped, e.g. `[2027-01-04, 2027-01-11]` |
+| `parent` | task | `id` of the parent task (subtasks) |
+| `section` | task, event, note, habit | section name inside the project |
+| `location` | event | free text |
+| `color` | project | `#RRGGBB` |
+| `sections` | project | section names, in display order |
+| `tags` | all | list of strings (Obsidian `tags`) |
+| `created_at` | all | when it was created (`…Z`) |
+| `habit` | habit | the schedule: an RRULE or times per period (`3/week`, `10/month`). Missing → daily. |
+| `goal`, `unit` | habit | an amount per day and its unit, e.g. `8` `glasses` |
+| `starts` | habit | the first day it counts. Missing → `created_at`, else the first logged day. |
+| `archived` | habit | `true`: paused or finished; kept, never due |
 
-CalDAV (two-way with Apple Calendar and Reminders; see the calendar plan),
-three-way merge for note bodies, server push notifications, import from
-Todoist. (OIDC login, `/metrics` and several server instances are in the
-enterprise readiness plan.)
+**Unknown properties are kept** when Pronto rewrites a file, so you can add
+your own.
+
+**Dates:** `2026-12-05` (all day); `2026-12-05T09:00:00` (local, in
+`time_zone`, floating without one; `…T09:00` is read too); instants
+`2026-12-02T22:40:00Z`. An instant written by hand in `start` or `due` is
+read as local time in `time_zone` (UTC if the file has none).
+
+### Body
+
+Free Markdown: the description of a task or event, the document itself for
+notes and projects. A habit's check-ins are a `## Log` section at the end of
+its body, one line per day, oldest first: `done` or `skipped`, an optional
+amount, and an optional note after a colon.
+
+```markdown
+---
+type: habit
+habit: 3/week
+goal: 30
+unit: minutes
+starts: 2026-11-30
+---
+Easy pace, after work.
+
+## Log
+- 2026-11-30 done 35: by the river
+- 2026-12-02 skipped: sick
+- 2026-12-03 done
+```
+
+If a log line can't be read, import leaves the whole log in the body
+(nothing is lost) and reports the line.
+
+### Import and export
+
+`pronto export` writes everything (or one user's spaces) as a vault, ready
+for Obsidian or a backup; `pronto import` loads a vault into a user's
+personal space.
+
+```sh
+pronto export ./backup/2026-12-05                 # all spaces; the folder must be new or empty
+pronto export ./mine --user john                  # one user's spaces
+pronto import ./my-vault --user john              # the account must exist (sign up first)
+
+# with Docker Compose (give the container your user when it writes to your disk)
+docker compose run --rm -v ./my-vault:/vault:ro pronto import /vault --user john
+docker compose run --rm --user "$(id -u):$(id -g)" -v ./backup:/backup pronto export /backup/2026-12-05
+```
+
+- Import only reads. Ids in the files are kept; files without one (and
+  copies sharing one) get an id derived from their path, so importing the
+  same folder again updates those items instead of duplicating them.
+- Every top-level folder is read as a space, and all of them go into the
+  user's personal space.
+- Files that can't be imported (broken YAML, an event without `start`, an id
+  that was deleted or belongs to someone else) are listed and skipped.
+  Properties that don't apply to an item's kind are kept in `extra`.
+- Export puts projects in folders and other items in their project's folder
+  or `Inbox/`. Exporting the same data twice gives the same files.
