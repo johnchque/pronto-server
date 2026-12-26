@@ -19,7 +19,7 @@ http-body-util = "0.1"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "json"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["trace", "timeout", "request-id", "compression-gzip", "set-header", "sensitive-headers"] }
+tower-http = { version = "0.7", features = ["trace", "timeout", "request-id", "compression-gzip", "set-header", "sensitive-headers"] }
 utoipa = { version = "6", features = ["uuid", "preserve_order", "preserve_path_order", "non_strict_integers"] }
 utoipa-axum = "0.3"
 deunicode = "1"
